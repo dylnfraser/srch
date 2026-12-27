@@ -8,13 +8,21 @@ on:
 jobs:
   test-and-build:
     runs-on: ubuntu-latest
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+      RUSTFLAGS: ""
     steps:
       - uses: actions/checkout@v4
+      - name: Configure git credentials for private crwlr dependency
+        env:
+          CRWLR_TOKEN: ${{ secrets.CRWLR_TOKEN }}
+        run: |
+          if [ -n "$CRWLR_TOKEN" ]; then
+            git config --global url."https://x-access-token:${CRWLR_TOKEN}@github.com/dylnfraser/crwlr".insteadOf "https://github.com/dylnfraser/crwlr"
+          fi
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Run unit tests
         run: cargo test --lib
       - name: Build release binary
-        env:
-          RUSTFLAGS: ""
         run: cargo build --release --locked
