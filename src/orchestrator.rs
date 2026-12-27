@@ -1,0 +1,529 @@
+use std::sync::Arc;
+use std::time::Instant;
+
+use crwlr::fetch::AdaptiveFetcher;
+use crwlr::fetch::http::HttpConfig;
+use futures_util::stream::{FuturesUnordered, StreamExt};
+
+use crate::cache::{
+    CacheKey, CachedResponse, DiskCache, EngineCache, FlightState, ResponseCache, ResponseCacheKey,
+};
+use crate::config::{EngineConfig, default_cache_dir};
+use crate::engines::{SearchEngine, default_engines};
+use crate::enrich::enrich_hits;
+use crate::error::{Result, SearchError};
+use crate::health::{EngineHealthSnapshot, HealthTracker};
+use crate::privacy::{build_search_client, sanitize_query};
+use crate::ranker::fuse_results;
+use crate::types::{EngineOutcome, EngineRunStatus, SearchHit, SearchQuery, SearchResponse};
+
+pub struct Metasearch {
+    config: EngineConfig,
+    search_client: reqwest::Client,
+    fetcher: Arc<AdaptiveFetcher>,
+    engines: Vec<Arc<dyn SearchEngine>>,
+    response_cache: Arc<ResponseCache>,
+    disk_cache: Option<Arc<DiskCache>>,
+    cache: Arc<EngineCache>,
+    health: Arc<HealthTracker>,
+}
+
+struct TaskResult {
+    weight: f64,
+    is_primary: bool,
+    hits: Arc<Vec<SearchHit>>,
+    outcome: EngineOutcome,
+}
+
+impl Metasearch {
+    pub fn new(config: EngineConfig) -> Result<Self> {
+        let engines: Vec<Arc<dyn SearchEngine>> = default_engines()
+            .into_iter()
+            .filter(|e| {
+                !config
+                    .disabled_engines
+                    .iter()
+                    .any(|d| d.eq_ignore_ascii_case(e.id()))
+            })
+            .collect();
+        Self::with_engines(config, engines)
+    }
+
+    pub fn with_engines(
+        config: EngineConfig,
+        engines: Vec<Arc<dyn SearchEngine>>,
+    ) -> Result<Self> {
+        let search_client = build_search_client(&config)?;
+        let http_cfg = HttpConfig {
+            user_agent: config.user_agent.clone(),
+            headers: Vec::new(),
+            disable_proxy: false,
+        };
+        let fetcher = Arc::new(AdaptiveFetcher::with_http_config(&http_cfg)?);
+        let engine_ids: Vec<&'static str> = engines.iter().map(|e| e.id()).collect();
+        let health = Arc::new(HealthTracker::new(
+            &engine_ids,
+            config.circuit_failure_threshold,
+            config.circuit_cooldown,
+        ));
+        let response_cache = Arc::new(ResponseCache::new(
+            config.cache_ttl,
+            (config.cache_capacity / 2).max(128),
+        ));
+        let disk_cache = if config.disk_cache {
+            config
+                .disk_cache_dir
+                .clone()
+                .or_else(default_cache_dir)
+                .and_then(|dir| DiskCache::new(dir, config.cache_ttl))
+                .map(Arc::new)
+        } else {
+            None
+        };
+        let cache = Arc::new(EngineCache::new(config.cache_ttl, config.cache_capacity));
+
+        Ok(Self {
+            config,
+            search_client,
+            fetcher,
+            engines,
+            response_cache,
+            disk_cache,
+            cache,
+            health,
+        })
+    }
+
+    /// Pre-warm DNS cache, TCP sockets, and HTTP/2 TLS sessions for Tier-1 engines
+    /// in the background so the very first user query skips handshake overhead.
+    pub fn prewarm(&self) {
+        const WARM_URLS: &[&str] = &[
+            "https://www.bing.com/",
+            "https://html.duckduckgo.com/",
+            "https://search.brave.com/",
+            "https://en.wikipedia.org/",
+            "https://hn.algolia.com/",
+        ];
+        for &url in WARM_URLS {
+            let client = self.search_client.clone();
+            tokio::spawn(async move {
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_millis(1200),
+                    client.head(url).send(),
+                )
+                .await;
+            });
+        }
+    }
+
+    pub fn fetcher(&self) -> &Arc<AdaptiveFetcher> {
+        &self.fetcher
+    }
+
+    pub fn engine_ids(&self) -> Vec<&'static str> {
+        self.engines.iter().map(|e| e.id()).collect()
+    }
+
+    pub fn health_snapshot(&self) -> Vec<EngineHealthSnapshot> {
+        self.health.snapshot()
+    }
+
+    pub async fn shutdown(&self) {
+        self.fetcher.shutdown().await;
+    }
+
+    pub async fn search(&self, query: &SearchQuery) -> Arc<SearchResponse> {
+        self.search_cached(query).await.response.clone()
+    }
+
+    /// Execute search returning `Arc<CachedResponse>` (with lazily pre-serialized JSON `Bytes`).
+    pub async fn search_cached(&self, query: &SearchQuery) -> Arc<CachedResponse> {
+        self.search_inner(query, None::<fn(&EngineOutcome, &[SearchHit])>)
+            .await
+    }
+
+    /// Execute search while streaming each engine's hits to `on_engine` the moment it finishes.
+    pub async fn search_stream<F>(&self, query: &SearchQuery, on_engine: F) -> Arc<SearchResponse>
+    where
+        F: FnMut(&EngineOutcome, &[SearchHit]),
+    {
+        self.search_inner(query, Some(on_engine))
+            .await
+            .response
+            .clone()
+    }
+
+    async fn search_inner<F>(
+        &self,
+        query: &SearchQuery,
+        mut on_engine: Option<F>,
+    ) -> Arc<CachedResponse>
+    where
+        F: FnMut(&EngineOutcome, &[SearchHit]),
+    {
+        let started = Instant::now();
+        let clean_text = sanitize_query(&query.text);
+        let mut clean_query = query.clone();
+        clean_query.text = clean_text;
+        clean_query.page = clean_query.page.clamp(1, 20);
+        clean_query.limit = clean_query.limit.clamp(1, 50);
+
+        let normalized_q = clean_query.normalized_text();
+        if normalized_q.is_empty() {
+            return Arc::new(CachedResponse::new(Arc::new(SearchResponse {
+                query: clean_query.text,
+                category: clean_query.category,
+                elapsed_ms: 0,
+                early_cutoff: false,
+                hits: Vec::new(),
+                engines: Vec::new(),
+            })));
+        }
+
+        let resp_key = ResponseCacheKey {
+            query: normalized_q.clone(),
+            category: clean_query.category,
+            page: clean_query.page,
+            limit: clean_query.limit,
+            engines: clean_query.engines.clone(),
+            fetch_top: clean_query.fetch_top,
+        };
+
+        // Skip L0/L2 response cache only when caller wants live per-engine streaming callbacks.
+        if on_engine.is_none() {
+            // L0 in-memory cache (< 50µs, zero deep-clone, pre-serialized JSON).
+            if let Some(cached) = self.response_cache.get(&resp_key) {
+                return cached;
+            }
+            // L2 persistent disk cache (< 1-2ms across cold CLI invocations).
+            if let Some(disk) = &self.disk_cache
+                && let Some(cached) = disk.get(&resp_key)
+            {
+                self.response_cache.insert(resp_key, Arc::clone(&cached));
+                return cached;
+            }
+        }
+
+        let query = &clean_query;
+
+        let selected: Vec<Arc<dyn SearchEngine>> = self
+            .engines
+            .iter()
+            .filter(|e| match &query.engines {
+                Some(filter) if !filter.is_empty() => {
+                    filter.iter().any(|name| name.eq_ignore_ascii_case(e.id()))
+                }
+                _ => e.supports(query.category),
+            })
+            .cloned()
+            .collect();
+
+        let mut outcomes: Vec<EngineOutcome> = Vec::with_capacity(selected.len());
+        let mut batches: Vec<(f64, Arc<Vec<SearchHit>>)> = Vec::with_capacity(selected.len());
+        let mut in_flight = FuturesUnordered::new();
+        let mut scheduled_primary = 0usize;
+
+        for engine in selected {
+            let engine_id = engine.id();
+            if self.health.is_circuit_open(engine_id) {
+                outcomes.push(EngineOutcome {
+                    engine: engine_id.to_string(),
+                    elapsed_ms: 0,
+                    hit_count: 0,
+                    cached: false,
+                    status: EngineRunStatus::CircuitOpen,
+                });
+                continue;
+            }
+
+            if engine.is_primary() {
+                scheduled_primary += 1;
+            }
+
+            let weight_override = self.config.engine_weights.get(engine_id).copied();
+            let client = self.search_client.clone();
+            let cache = Arc::clone(&self.cache);
+            let health = Arc::clone(&self.health);
+            let q = query.clone();
+            let norm_q = normalized_q.clone();
+            let timeout = self.config.engine_timeout;
+            let max_bytes = self.config.max_serp_bytes;
+
+            in_flight.push(async move {
+                run_single_engine(
+                    engine,
+                    weight_override,
+                    client,
+                    cache,
+                    health,
+                    q,
+                    norm_q,
+                    timeout,
+                    max_bytes,
+                )
+                .await
+            });
+        }
+
+        let mut ok_engines = 0usize;
+        let mut ok_primary_engines = 0usize;
+        let mut total_raw_hits = 0usize;
+        let mut grace_deadline: Option<tokio::time::Instant> = None;
+        let mut early_cutoff = false;
+
+        let quorum_engines = self.config.quorum_engines;
+        let quorum_min_hits = self.config.quorum_min_hits;
+        let grace_window = self.config.grace_window;
+        let required_primary = if scheduled_primary > 0 { 1 } else { 0 };
+
+        loop {
+            if in_flight.is_empty() {
+                break;
+            }
+
+            let next_result = match grace_deadline {
+                Some(deadline) => {
+                    tokio::select! {
+                        biased;
+                        res = in_flight.next() => res,
+                        _ = tokio::time::sleep_until(deadline) => {
+                            early_cutoff = true;
+                            break;
+                        }
+                    }
+                }
+                None => in_flight.next().await,
+            };
+
+            let Some(task_res) = next_result else {
+                break;
+            };
+
+            if let Some(cb) = on_engine.as_mut() {
+                cb(&task_res.outcome, &task_res.hits);
+            }
+
+            if matches!(task_res.outcome.status, EngineRunStatus::Ok) && task_res.outcome.hit_count > 0
+            {
+                ok_engines += 1;
+                if task_res.is_primary {
+                    ok_primary_engines += 1;
+                }
+                total_raw_hits += task_res.outcome.hit_count;
+                batches.push((task_res.weight, task_res.hits));
+            }
+            outcomes.push(task_res.outcome);
+
+            let primary_satisfied = ok_primary_engines >= required_primary;
+            if !in_flight.is_empty()
+                && primary_satisfied
+                && ok_engines >= quorum_engines
+                && total_raw_hits >= quorum_min_hits
+            {
+                let window = if ok_engines >= 3 && total_raw_hits >= 15 {
+                    grace_window.min(std::time::Duration::from_millis(35))
+                } else {
+                    grace_window
+                };
+                let candidate_deadline = tokio::time::Instant::now() + window;
+                grace_deadline = Some(match grace_deadline {
+                    Some(existing) => existing.min(candidate_deadline),
+                    None => candidate_deadline,
+                });
+            }
+        }
+
+        // Drop remaining slow futures immediately on early cutoff.
+        drop(in_flight);
+
+        let mut hits = fuse_results(&query.text, &batches, query.limit);
+
+        if query.fetch_top > 0 && !hits.is_empty() {
+            enrich_hits(
+                &self.fetcher,
+                &mut hits,
+                query.fetch_top,
+                self.config.enrich_timeout,
+                self.config.enforce_ssrf,
+            )
+            .await;
+        }
+
+        outcomes.sort_by(|a, b| a.elapsed_ms.cmp(&b.elapsed_ms));
+
+        let response = Arc::new(SearchResponse {
+            query: query.text.clone(),
+            category: query.category,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            early_cutoff,
+            hits,
+            engines: outcomes,
+        });
+
+        let live_cached = Arc::new(CachedResponse::new(Arc::clone(&response)));
+
+        if !response.hits.is_empty() {
+            let mut l0_copy = (*response).clone();
+            l0_copy.elapsed_ms = 0;
+            for eng in &mut l0_copy.engines {
+                eng.cached = true;
+                eng.elapsed_ms = 0;
+            }
+            let l0_entry = Arc::new(CachedResponse::new(Arc::new(l0_copy)));
+            self.response_cache
+                .insert(resp_key.clone(), Arc::clone(&l0_entry));
+            if let Some(disk) = &self.disk_cache {
+                disk.insert(&resp_key, &l0_entry);
+            }
+        }
+
+        live_cached
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_single_engine(
+    engine: Arc<dyn SearchEngine>,
+    weight_override: Option<f64>,
+    client: reqwest::Client,
+    cache: Arc<EngineCache>,
+    health: Arc<HealthTracker>,
+    query: SearchQuery,
+    normalized_q: String,
+    timeout: std::time::Duration,
+    max_bytes: usize,
+) -> TaskResult {
+    let started = Instant::now();
+    let engine_id = engine.id();
+    let weight = weight_override.unwrap_or_else(|| engine.weight_for(query.category));
+    let is_primary = engine.is_primary();
+    let cache_key = CacheKey {
+        engine: engine_id.to_string(),
+        query: normalized_q,
+        page: query.page,
+    };
+
+    match cache.try_begin_flight(&cache_key) {
+        FlightState::Cached(hits) => {
+            return TaskResult {
+                weight,
+                is_primary,
+                outcome: EngineOutcome {
+                    engine: engine_id.to_string(),
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                    hit_count: hits.len(),
+                    cached: true,
+                    status: EngineRunStatus::Ok,
+                },
+                hits,
+            };
+        }
+        FlightState::Wait(notify) => {
+            let _ = tokio::time::timeout(timeout, notify.notified()).await;
+            if let Some(hits) = cache.get(&cache_key) {
+                return TaskResult {
+                    weight,
+                    is_primary,
+                    outcome: EngineOutcome {
+                        engine: engine_id.to_string(),
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                        hit_count: hits.len(),
+                        cached: true,
+                        status: EngineRunStatus::Ok,
+                    },
+                    hits,
+                };
+            }
+            return TaskResult {
+                weight,
+                is_primary,
+                hits: Arc::new(Vec::new()),
+                outcome: EngineOutcome {
+                    engine: engine_id.to_string(),
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                    hit_count: 0,
+                    cached: false,
+                    status: EngineRunStatus::Timeout,
+                },
+            };
+        }
+        FlightState::Leader(notify) => {
+            let res = tokio::time::timeout(timeout, engine.search(&client, &query, max_bytes)).await;
+            let elapsed = started.elapsed();
+
+            let task_res = match res {
+                Ok(Ok(hits)) => {
+                    let count = hits.len();
+                    if count > 0 {
+                        health.record_success(engine_id, elapsed);
+                    } else {
+                        health.record_failure(engine_id, false);
+                    }
+                    let arc_hits = cache.insert(cache_key.clone(), hits);
+                    TaskResult {
+                        weight,
+                        is_primary,
+                        hits: arc_hits,
+                        outcome: EngineOutcome {
+                            engine: engine_id.to_string(),
+                            elapsed_ms: elapsed.as_millis() as u64,
+                            hit_count: count,
+                            cached: false,
+                            status: EngineRunStatus::Ok,
+                        },
+                    }
+                }
+                Ok(Err(SearchError::RateLimited { .. })) => {
+                    health.record_failure(engine_id, true);
+                    TaskResult {
+                        weight,
+                        is_primary,
+                        hits: Arc::new(Vec::new()),
+                        outcome: EngineOutcome {
+                            engine: engine_id.to_string(),
+                            elapsed_ms: elapsed.as_millis() as u64,
+                            hit_count: 0,
+                            cached: false,
+                            status: EngineRunStatus::RateLimited,
+                        },
+                    }
+                }
+                Ok(Err(err)) => {
+                    health.record_failure(engine_id, false);
+                    TaskResult {
+                        weight,
+                        is_primary,
+                        hits: Arc::new(Vec::new()),
+                        outcome: EngineOutcome {
+                            engine: engine_id.to_string(),
+                            elapsed_ms: elapsed.as_millis() as u64,
+                            hit_count: 0,
+                            cached: false,
+                            status: EngineRunStatus::Error {
+                                message: err.to_string(),
+                            },
+                        },
+                    }
+                }
+                Err(_) => {
+                    health.record_failure(engine_id, false);
+                    TaskResult {
+                        weight,
+                        is_primary,
+                        hits: Arc::new(Vec::new()),
+                        outcome: EngineOutcome {
+                            engine: engine_id.to_string(),
+                            elapsed_ms: elapsed.as_millis() as u64,
+                            hit_count: 0,
+                            cached: false,
+                            status: EngineRunStatus::Timeout,
+                        },
+                    }
+                }
+            };
+
+            cache.finish_flight(&cache_key, &notify);
+            task_res
+        }
+    }
+}
