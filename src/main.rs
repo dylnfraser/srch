@@ -201,6 +201,9 @@ async fn main() -> Result<()> {
             if json {
                 println!("{}", serde_json::to_string_pretty(&resp)?);
             } else {
+                if let Some(ans) = &resp.instant_answer {
+                    println!("[{}] {} = {}\n", ans.kind, ans.title, ans.value);
+                }
                 for (i, hit) in resp.hits.iter().enumerate() {
                     println!("{}. {}", i + 1, hit.title);
                     println!(
