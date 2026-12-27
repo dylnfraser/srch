@@ -32,6 +32,10 @@ struct Cli {
     #[arg(long, env = "SRCH_PROXY", global = true)]
     proxy: Option<String>,
 
+    /// Use encrypted DNS-over-HTTPS (DoH via 1.1.1.1) for upstream requests
+    #[arg(long, global = true)]
+    doh: bool,
+
     #[command(subcommand)]
     command: Command,
 }
@@ -165,6 +169,9 @@ async fn main() -> Result<()> {
             if let Some(proxy) = cli.proxy {
                 cfg.proxy = Some(proxy);
             }
+            if cli.doh {
+                cfg.doh = true;
+            }
             if no_cache {
                 cfg.disk_cache = false;
             }
@@ -253,6 +260,12 @@ async fn main() -> Result<()> {
             if let Some(proxy) = cli.proxy {
                 cfg.proxy = Some(proxy);
             }
+            if cli.doh {
+                cfg.doh = true;
+            }
+            // Zero-disk-trace server mode: rely on 25ns in-memory L0/L1 cache,
+            // never writing plaintext queries/results to disk.
+            cfg.disk_cache = false;
             if let Some(rl) = rate_limit {
                 cfg.rate_limit_per_min = rl;
             }

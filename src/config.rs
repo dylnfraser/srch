@@ -45,6 +45,8 @@ pub struct EngineConfig {
     pub user_agent: Option<String>,
     /// Optional outbound HTTP/SOCKS5 proxy URL (e.g. `socks5h://127.0.0.1:9050` for Tor).
     pub proxy: Option<String>,
+    /// Enable encrypted DNS-over-HTTPS (DoH via 1.1.1.1) for upstream requests.
+    pub doh: bool,
     /// TCP + TLS connect timeout for upstream SERP engines.
     pub connect_timeout: Duration,
     /// Timeout for optional crwlr deep-fetch per URL.
@@ -85,6 +87,7 @@ impl Default for EngineConfig {
             proxy: std::env::var("SRCH_PROXY")
                 .ok()
                 .filter(|s| !s.trim().is_empty()),
+            doh: false,
             connect_timeout: Duration::from_millis(600),
             enrich_timeout: Duration::from_secs(4),
             enforce_ssrf: true,
@@ -237,6 +240,11 @@ impl EngineConfig {
                 "disk_cache" => {
                     if let Ok(b) = val.parse::<bool>() {
                         self.disk_cache = b;
+                    }
+                }
+                "doh" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        self.doh = b;
                     }
                 }
                 "rate_limit_per_min" => {
