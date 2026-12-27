@@ -17,6 +17,7 @@ A fast, privacy-focused, single-binary Rust metasearch engine powered by [`crwlr
 | --- | --- |
 | `general` | `bing`, `ddg`, `brave`, `mojeek`, `bing_news`, `wikipedia`, `hn` |
 | `news` | `bing`, `ddg`, `brave`, `bing_news`, `hn` (date-sorted) |
+| `images` | `openverse`, `wikimedia_images` (proxied via `/img`) |
 | `tech` | `bing`, `ddg`, `brave`, `github`, `stackoverflow`, `hn`, `mdn`, `crates`, `npm`, `archwiki` |
 | `reference` | `bing`, `ddg`, `brave`, `wikipedia`, `archwiki`, `openalex`, `arxiv`, `crossref` |
 
@@ -66,12 +67,20 @@ srch serve --host 127.0.0.1 --port 8080
 ```
 
 Endpoints:
-- `GET /` — Minimal unstyled HTML search UI (`POST /search` by default)
-- `POST /search` / `GET /search` — Server-rendered HTML results (with optional `fetch` Markdown expansion)
-- `GET /fetch?url=...` — On-demand `crwlr` Markdown reader for any result URL
-- `GET /api/search?q=...&category=general&limit=20&fetch=0` — JSON metasearch API
+- `GET /` — Minimal dark/light HTML search UI (`POST /search` by default, zero JS, instant answers)
+- `POST /search` / `GET /search` — Server-rendered HTML results (web, news, proxied images, tech, reference)
+- `GET /fetch?url=...` — On-demand `crwlr` Markdown-to-HTML reader (SSRF-protected)
+- `GET /img?url=...` — SSRF-protected raster image proxy (prevents IP/referrer leaks to image hosts)
+- `GET /api/search?q=...&category=general&time=any&limit=20&fetch=0` — JSON metasearch API
 - `GET /health` — Per-engine circuit breaker & EWMA latency snapshot (JSON)
 - `GET /robots.txt` — Disallows all crawlers
+
+### Docker
+
+```bash
+docker build -t srch .
+docker run --rm -p 8080:8080 srch
+```
 
 ### Configuration (`~/.config/srch/config.toml`)
 
@@ -86,6 +95,8 @@ disk_cache = true
 rate_limit_per_min = 60
 # proxy = "socks5h://127.0.0.1:9050"
 disabled_engines = []
+block_domains = ["quora.com", "pinterest.com"]
+boost_domains = ["docs.rs", "doc.rust-lang.org"]
 
 [weights]
 bing = 1.25
