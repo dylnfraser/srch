@@ -1,5 +1,4 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -24,13 +23,21 @@ const USER_AGENTS: &[&str] = &[
     "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0",
 ];
 
-static UA_COUNTER: AtomicUsize = AtomicUsize::new(0);
+use std::collections::hash_map::RandomState;
+use std::hash::BuildHasher;
+use std::sync::OnceLock;
 
-/// Pick a neutral User-Agent from the rotation pool (lock-free).
+static SESSION_UA: OnceLock<&'static str> = OnceLock::new();
+
+/// Pick a single neutral desktop browser User-Agent per process session.
+/// Keeping the UA consistent across a reused HTTP/2 TLS connection avoids
+/// triggering Bing's WAF decoy SERPs while still avoiding a custom fingerprint.
 #[inline]
 pub fn next_user_agent() -> &'static str {
-    let idx = UA_COUNTER.fetch_add(1, Ordering::Relaxed) % USER_AGENTS.len();
-    USER_AGENTS[idx]
+    *SESSION_UA.get_or_init(|| {
+        let idx = (RandomState::new().hash_one(std::process::id()) as usize) % USER_AGENTS.len();
+        USER_AGENTS[idx]
+    })
 }
 
 /// Build a dedicated, privacy-hardened, speed-tuned HTTP client for SERP fan-out:

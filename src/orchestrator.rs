@@ -506,24 +506,40 @@ async fn run_single_engine(
 
             let task_res = match res {
                 Ok(Ok(hits)) => {
-                    let count = hits.len();
-                    if count > 0 {
-                        health.record_success(engine_id, elapsed);
+                    if is_decoy_batch(&query.text, &hits) {
+                        health.record_failure(engine_id, true);
+                        TaskResult {
+                            weight,
+                            is_primary,
+                            hits: Arc::new(Vec::new()),
+                            outcome: EngineOutcome {
+                                engine: engine_id.to_string(),
+                                elapsed_ms: elapsed.as_millis() as u64,
+                                hit_count: 0,
+                                cached: false,
+                                status: EngineRunStatus::RateLimited,
+                            },
+                        }
                     } else {
-                        health.record_failure(engine_id, false);
-                    }
-                    let arc_hits = cache.insert(cache_key.clone(), hits);
-                    TaskResult {
-                        weight,
-                        is_primary,
-                        hits: arc_hits,
-                        outcome: EngineOutcome {
-                            engine: engine_id.to_string(),
-                            elapsed_ms: elapsed.as_millis() as u64,
-                            hit_count: count,
-                            cached: false,
-                            status: EngineRunStatus::Ok,
-                        },
+                        let count = hits.len();
+                        if count > 0 {
+                            health.record_success(engine_id, elapsed);
+                        } else {
+                            health.record_failure(engine_id, false);
+                        }
+                        let arc_hits = cache.insert(cache_key.clone(), hits);
+                        TaskResult {
+                            weight,
+                            is_primary,
+                            hits: arc_hits,
+                            outcome: EngineOutcome {
+                                engine: engine_id.to_string(),
+                                elapsed_ms: elapsed.as_millis() as u64,
+                                hit_count: count,
+                                cached: false,
+                                status: EngineRunStatus::Ok,
+                            },
+                        }
                     }
                 }
                 Ok(Err(SearchError::RateLimited { .. })) => {
@@ -578,5 +594,71 @@ async fn run_single_engine(
             cache.finish_flight(&cache_key, &notify);
             task_res
         }
+    }
+}
+
+/// Detect poisoned/decoy SERPs (e.g. Bing returning unrelated "WhatsApp Web" results
+/// with HTTP 200 when its WAF triggers): if an engine returns >= 3 hits and ZERO of them
+/// contain any significant query term (len >= 4) in title, URL, or snippet, reject the batch.
+fn is_decoy_batch(query: &str, hits: &[SearchHit]) -> bool {
+    if hits.len() < 3 || crate::instant::evaluate(query).is_some() {
+        return false;
+    }
+    let terms: Vec<&str> = query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| t.len() >= 4)
+        .collect();
+    if terms.is_empty() {
+        return false;
+    }
+    let any_relevant = hits.iter().any(|h| {
+        terms.iter().any(|t| {
+            contains_ci(&h.title, t) || contains_ci(&h.url, t) || contains_ci(&h.snippet, t)
+        })
+    });
+    !any_relevant
+}
+
+#[inline]
+fn contains_ci(haystack: &str, needle: &str) -> bool {
+    let hb = haystack.as_bytes();
+    let nb = needle.as_bytes();
+    if nb.len() > hb.len() {
+        return false;
+    }
+    hb.windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk(title: &str, url: &str, snippet: &str) -> SearchHit {
+        SearchHit {
+            title: title.into(),
+            url: url.into(),
+            snippet: snippet.into(),
+            engine: "bing".into(),
+            rank: 1,
+            published: None,
+            thumbnail_url: None,
+        }
+    }
+
+    #[test]
+    fn rejects_bing_whatsapp_decoy_serp() {
+        let decoy = vec![
+            mk("WhatsApp Web", "https://web.whatsapp.com/", "Log in to WhatsApp Web"),
+            mk("Download WhatsApp for iPad", "https://www.whatsapp.com/download/ipad", "Stay close"),
+            mk("Use WhatsApp on iPad", "https://www.ghacks.net/whatsapp", "WhatsApp on iPad"),
+        ];
+        assert!(is_decoy_batch("hyronic minecraft survival setup", &decoy));
+
+        let real = vec![
+            mk("Hyronic Minecraft Server", "https://planetminecraft.com/server/hyronic", "Hyronic Survival"),
+            mk("Welcome - Hyronic Docs", "https://docs.hyronic.dev/", "Hyronic Studios"),
+            mk("Hyronic Setup", "https://voxel.shop/hyronic", "Minecraft setup"),
+        ];
+        assert!(!is_decoy_batch("hyronic minecraft survival setup", &real));
     }
 }
