@@ -15,7 +15,8 @@ A fast, privacy-focused, single-binary Rust metasearch engine powered by [`crwlr
 
 | Category | Engines |
 | --- | --- |
-| `general` | `bing`, `ddg`, `brave`, `mojeek`, `wikipedia`, `hn` |
+| `general` | `bing`, `ddg`, `brave`, `mojeek`, `bing_news`, `wikipedia`, `hn` |
+| `news` | `bing`, `ddg`, `brave`, `bing_news`, `hn` (date-sorted) |
 | `tech` | `bing`, `ddg`, `brave`, `github`, `stackoverflow`, `hn`, `mdn`, `crates`, `npm`, `archwiki` |
 | `reference` | `bing`, `ddg`, `brave`, `wikipedia`, `archwiki`, `openalex`, `arxiv`, `crossref` |
 
@@ -32,9 +33,10 @@ cargo build --release --features browser
 ## CLI Usage
 
 ```bash
-# Search (alias: q)
+# Search (alias: q) with optional category and freshness filter
 srch search "rust async runtime" --stats
 srch q "tokio select" -c tech -n 10
+srch q "blood language" -c news --time week
 
 # Extract clean Markdown for the top 2 results via crwlr
 srch q "rust borrowing" --fetch 2

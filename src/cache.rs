@@ -6,12 +6,13 @@ use axum::body::Bytes;
 use foldhash::{HashMap, HashMapExt};
 use tokio::sync::Notify;
 
-use crate::types::{Category, SearchHit, SearchResponse};
+use crate::types::{Category, SearchHit, SearchResponse, TimeRange};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CacheKey {
     pub engine: String,
     pub query: String,
+    pub time_range: TimeRange,
     pub page: usize,
 }
 
@@ -19,6 +20,7 @@ pub struct CacheKey {
 pub struct ResponseCacheKey {
     pub query: String,
     pub category: Category,
+    pub time_range: TimeRange,
     pub page: usize,
     pub limit: usize,
     pub engines: Option<Vec<String>>,
@@ -39,7 +41,7 @@ impl ResponseCacheKey {
         };
 
         feed(self.query.as_bytes());
-        feed(&[self.category as u8]);
+        feed(&[self.category as u8, self.time_range as u8]);
         feed(&self.page.to_le_bytes());
         feed(&self.limit.to_le_bytes());
         feed(&self.fetch_top.to_le_bytes());
@@ -295,6 +297,7 @@ mod tests {
         let key = CacheKey {
             engine: "ddg".into(),
             query: "rust".into(),
+            time_range: TimeRange::Any,
             page: 1,
         };
         assert!(cache.get(&key).is_none());

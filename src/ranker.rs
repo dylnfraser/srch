@@ -120,6 +120,10 @@ pub fn fuse_results(
                 }
                 c.score += 0.004 * (title_url_matched as f64 / query_terms.len() as f64);
             }
+            // Subtle freshness boost for recently published results (minutes/hours/few days old).
+            if is_fresh_snippet(&c.snippet) {
+                c.score += 0.0018;
+            }
             // Minor HTTPS preference.
             if c.url.starts_with("https://") {
                 c.score += 0.0002;
@@ -180,6 +184,24 @@ pub fn fuse_results(
     }
 
     selected
+}
+
+#[inline]
+fn is_fresh_snippet(snippet: &str) -> bool {
+    let head = if snippet.len() > 40 {
+        let mut end = 40;
+        while !snippet.is_char_boundary(end) && end > 0 {
+            end -= 1;
+        }
+        &snippet[..end]
+    } else {
+        snippet
+    };
+    contains_ascii_ci(head, "minute")
+        || contains_ascii_ci(head, "hour")
+        || contains_ascii_ci(head, "1 day ago")
+        || contains_ascii_ci(head, "2 days ago")
+        || contains_ascii_ci(head, "3 days ago")
 }
 
 #[inline]

@@ -15,7 +15,7 @@ use srch::config::EngineConfig;
 use srch::engines::default_engines;
 use srch::enrich::fetch_single_markdown;
 use srch::orchestrator::Metasearch;
-use srch::types::{Category, EngineRunStatus, SearchQuery};
+use srch::types::{Category, EngineRunStatus, SearchQuery, TimeRange};
 use srch::web::{AppState, IpRateLimiter, build_router};
 
 #[global_allocator]
@@ -48,6 +48,10 @@ enum Command {
         /// Search category
         #[arg(short, long, value_enum, default_value_t = Category::General)]
         category: Category,
+
+        /// Freshness / time range filter
+        #[arg(long, value_enum, default_value_t = TimeRange::Any)]
+        time: TimeRange,
 
         /// Maximum number of fused results
         #[arg(short = 'n', long, default_value_t = 15)]
@@ -132,6 +136,7 @@ async fn main() -> Result<()> {
         Command::Search {
             query,
             category,
+            time,
             limit,
             page,
             engines,
@@ -156,6 +161,7 @@ async fn main() -> Result<()> {
             let q = SearchQuery {
                 text: query.join(" "),
                 category,
+                time_range: time,
                 page: page.max(1),
                 limit: limit.max(1),
                 engines,

@@ -183,6 +183,7 @@ impl Metasearch {
         let resp_key = ResponseCacheKey {
             query: normalized_q.clone(),
             category: clean_query.category,
+            time_range: clean_query.time_range,
             page: clean_query.page,
             limit: clean_query.limit,
             engines: clean_query.engines.clone(),
@@ -400,6 +401,7 @@ async fn run_single_engine(
     let cache_key = CacheKey {
         engine: engine_id.to_string(),
         query: normalized_q,
+        time_range: query.time_range,
         page: query.page,
     };
 

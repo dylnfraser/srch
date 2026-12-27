@@ -4,11 +4,16 @@ use reqwest::header::{ACCEPT, ACCEPT_LANGUAGE};
 
 use crate::engines::{BoxFuture, SearchEngine, collapse_ws, fetch_capped_text, parse_html_adaptive};
 use crate::error::Result;
-use crate::types::{Category, SearchHit, SearchQuery};
+use crate::types::{Category, SearchHit, SearchQuery, TimeRange};
 
 pub struct DdgEngine;
 
-const CATEGORIES: &[Category] = &[Category::General, Category::Tech, Category::Reference];
+const CATEGORIES: &[Category] = &[
+    Category::General,
+    Category::Tech,
+    Category::Reference,
+    Category::News,
+];
 
 impl SearchEngine for DdgEngine {
     fn id(&self) -> &'static str {
@@ -30,9 +35,20 @@ impl SearchEngine for DdgEngine {
         max_bytes: usize,
     ) -> BoxFuture<'a, Result<Vec<SearchHit>>> {
         Box::pin(async move {
+            let mut params: Vec<(&str, &str)> = vec![("q", query.text.as_str())];
+            let df = match query.time_range {
+                TimeRange::Day => Some("d"),
+                TimeRange::Week => Some("w"),
+                TimeRange::Month => Some("m"),
+                TimeRange::Year => Some("y"),
+                TimeRange::Any => None,
+            };
+            if let Some(v) = df {
+                params.push(("df", v));
+            }
             let req = client
                 .get("https://html.duckduckgo.com/html/")
-                .query(&[("q", query.text.as_str())])
+                .query(&params)
                 .header(ACCEPT, "text/html,application/xhtml+xml")
                 .header(ACCEPT_LANGUAGE, "en-US,en;q=0.9");
 

@@ -4,11 +4,16 @@ use reqwest::header::{ACCEPT, ACCEPT_LANGUAGE};
 
 use crate::engines::{BoxFuture, SearchEngine, collapse_ws, fetch_capped_text, parse_html_adaptive};
 use crate::error::Result;
-use crate::types::{Category, SearchHit, SearchQuery};
+use crate::types::{Category, SearchHit, SearchQuery, TimeRange};
 
 pub struct BraveEngine;
 
-const CATEGORIES: &[Category] = &[Category::General, Category::Tech, Category::Reference];
+const CATEGORIES: &[Category] = &[
+    Category::General,
+    Category::Tech,
+    Category::Reference,
+    Category::News,
+];
 
 impl SearchEngine for BraveEngine {
     fn id(&self) -> &'static str {
@@ -31,13 +36,24 @@ impl SearchEngine for BraveEngine {
     ) -> BoxFuture<'a, Result<Vec<SearchHit>>> {
         Box::pin(async move {
             let offset = query.page.saturating_sub(1).to_string();
+            let mut params: Vec<(&str, &str)> = vec![
+                ("q", query.text.as_str()),
+                ("source", "web"),
+                ("offset", offset.as_str()),
+            ];
+            let tf = match query.time_range {
+                TimeRange::Day => Some("pd"),
+                TimeRange::Week => Some("pw"),
+                TimeRange::Month => Some("pm"),
+                TimeRange::Year => Some("py"),
+                TimeRange::Any => None,
+            };
+            if let Some(v) = tf {
+                params.push(("tf", v));
+            }
             let req = client
                 .get("https://search.brave.com/search")
-                .query(&[
-                    ("q", query.text.as_str()),
-                    ("source", "web"),
-                    ("offset", offset.as_str()),
-                ])
+                .query(&params)
                 .header(ACCEPT, "text/html,application/xhtml+xml")
                 .header(ACCEPT_LANGUAGE, "en-US,en;q=0.9");
 

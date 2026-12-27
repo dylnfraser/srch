@@ -42,6 +42,17 @@ pub fn unwrap_redirect_url(raw: &str) -> String {
                 }
             }
         }
+
+        // Bing News RSS redirect: http://www.bing.com/news/apiclick.aspx?...&url=<url>
+        if host.ends_with("bing.com") && parsed.path().starts_with("/news/apiclick") {
+            for (k, v) in parsed.query_pairs() {
+                if k == "url"
+                    && (v.starts_with("http://") || v.starts_with("https://"))
+                {
+                    return v.into_owned();
+                }
+            }
+        }
     }
 
     with_scheme

@@ -4,11 +4,16 @@ use reqwest::header::{ACCEPT, ACCEPT_LANGUAGE};
 
 use crate::engines::{BoxFuture, SearchEngine, collapse_ws, fetch_capped_text, parse_html_adaptive};
 use crate::error::Result;
-use crate::types::{Category, SearchHit, SearchQuery};
+use crate::types::{Category, SearchHit, SearchQuery, TimeRange};
 
 pub struct BingEngine;
 
-const CATEGORIES: &[Category] = &[Category::General, Category::Tech, Category::Reference];
+const CATEGORIES: &[Category] = &[
+    Category::General,
+    Category::Tech,
+    Category::Reference,
+    Category::News,
+];
 
 impl SearchEngine for BingEngine {
     fn id(&self) -> &'static str {
@@ -31,9 +36,22 @@ impl SearchEngine for BingEngine {
     ) -> BoxFuture<'a, Result<Vec<SearchHit>>> {
         Box::pin(async move {
             let first = (query.page.saturating_sub(1) * 10 + 1).to_string();
+            let mut params: Vec<(&str, &str)> = vec![
+                ("q", query.text.as_str()),
+                ("first", first.as_str()),
+            ];
+            let freshness = match query.time_range {
+                TimeRange::Day => Some("ex1:\"ez1\""),
+                TimeRange::Week => Some("ex1:\"ez2\""),
+                TimeRange::Month => Some("ex1:\"ez3\""),
+                TimeRange::Any | TimeRange::Year => None,
+            };
+            if let Some(f) = freshness {
+                params.push(("filters", f));
+            }
             let req = client
                 .get("https://www.bing.com/search")
-                .query(&[("q", query.text.as_str()), ("first", first.as_str())])
+                .query(&params)
                 .header(ACCEPT, "text/html,application/xhtml+xml")
                 .header(ACCEPT_LANGUAGE, "en-US,en;q=0.9");
 

@@ -10,6 +10,7 @@ pub enum Category {
     General,
     Tech,
     Reference,
+    News,
 }
 
 impl fmt::Display for Category {
@@ -18,6 +19,30 @@ impl fmt::Display for Category {
             Category::General => write!(f, "general"),
             Category::Tech => write!(f, "tech"),
             Category::Reference => write!(f, "reference"),
+            Category::News => write!(f, "news"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TimeRange {
+    #[default]
+    Any,
+    Day,
+    Week,
+    Month,
+    Year,
+}
+
+impl fmt::Display for TimeRange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TimeRange::Any => write!(f, "any"),
+            TimeRange::Day => write!(f, "day"),
+            TimeRange::Week => write!(f, "week"),
+            TimeRange::Month => write!(f, "month"),
+            TimeRange::Year => write!(f, "year"),
         }
     }
 }
@@ -26,6 +51,7 @@ impl fmt::Display for Category {
 pub struct SearchQuery {
     pub text: String,
     pub category: Category,
+    pub time_range: TimeRange,
     pub page: usize,
     pub limit: usize,
     pub engines: Option<Vec<String>>,
@@ -37,6 +63,7 @@ impl SearchQuery {
         Self {
             text: text.into(),
             category: Category::General,
+            time_range: TimeRange::Any,
             page: 1,
             limit: 20,
             engines: None,

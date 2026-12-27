@@ -1,6 +1,7 @@
 pub mod archwiki;
 pub mod arxiv;
 pub mod bing;
+pub mod bing_news;
 pub mod brave;
 pub mod crates_io;
 pub mod crossref;
@@ -60,7 +61,8 @@ pub fn default_engines() -> Vec<Arc<dyn SearchEngine>> {
         Arc::new(ddg::DdgEngine),
         Arc::new(brave::BraveEngine),
         Arc::new(mojeek::MojeekEngine),
-        // Supplemental general & tech engines
+        // Supplemental general, news & tech engines
+        Arc::new(bing_news::BingNewsEngine),
         Arc::new(wikipedia::WikipediaEngine),
         Arc::new(hn::HnEngine),
         Arc::new(github::GitHubEngine),

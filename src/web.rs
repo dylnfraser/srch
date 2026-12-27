@@ -20,7 +20,7 @@ use crate::enrich::fetch_single_markdown;
 use crate::md_html::render_markdown_to_safe_html;
 use crate::orchestrator::Metasearch;
 use crate::privacy::verify_public_url_dns;
-use crate::types::{Category, EngineRunStatus, SearchQuery, SearchResponse};
+use crate::types::{Category, EngineRunStatus, SearchQuery, SearchResponse, TimeRange};
 
 struct TokenBucket {
     tokens: f64,
@@ -85,6 +85,8 @@ pub struct SearchParams {
     pub q: String,
     #[serde(default)]
     pub category: Category,
+    #[serde(default)]
+    pub time: TimeRange,
     #[serde(default = "default_page")]
     pub page: usize,
     #[serde(default = "default_limit")]
@@ -201,7 +203,7 @@ async fn robots_handler() -> &'static str {
 }
 
 async fn index_handler() -> Html<String> {
-    Html(render_page("", Category::General, 0, None, 1))
+    Html(render_page("", Category::General, TimeRange::Any, 0, None, 1))
 }
 
 async fn search_get_handler(
@@ -222,7 +224,14 @@ async fn execute_html_search(state: AppState, params: SearchParams) -> Html<Stri
     let fetch_top = params.fetch.min(5);
     let page = params.page.max(1);
     if params.q.trim().is_empty() {
-        return Html(render_page("", params.category, fetch_top, None, page));
+        return Html(render_page(
+            "",
+            params.category,
+            params.time,
+            fetch_top,
+            None,
+            page,
+        ));
     }
 
     let query = build_query(&params);
@@ -230,6 +239,7 @@ async fn execute_html_search(state: AppState, params: SearchParams) -> Html<Stri
     Html(render_page(
         &params.q,
         params.category,
+        params.time,
         fetch_top,
         Some(&response),
         page,
@@ -324,6 +334,7 @@ fn build_query(params: &SearchParams) -> SearchQuery {
     SearchQuery {
         text: params.q.clone(),
         category: params.category,
+        time_range: params.time,
         page: params.page.max(1),
         limit: params.limit.clamp(1, 50),
         engines,
@@ -334,6 +345,7 @@ fn build_query(params: &SearchParams) -> SearchQuery {
 fn render_page(
     query: &str,
     category: Category,
+    time_range: TimeRange,
     fetch_top: usize,
     response: Option<&SearchResponse>,
     page: usize,
@@ -363,15 +375,29 @@ fn render_page(
         "\" placeholder=\"Search...\" size=\"50\" autofocus> \
         <select name=\"category\">\
         <option value=\"general\"{sel_gen}>general</option>\
+        <option value=\"news\"{sel_news}>news</option>\
         <option value=\"tech\"{sel_tech}>tech</option>\
         <option value=\"reference\"{sel_ref}>reference</option>\
+        </select> \
+        <select name=\"time\">\
+        <option value=\"any\"{t_any}>any time</option>\
+        <option value=\"day\"{t_day}>past 24h</option>\
+        <option value=\"week\"{t_week}>past week</option>\
+        <option value=\"month\"{t_month}>past month</option>\
+        <option value=\"year\"{t_year}>past year</option>\
         </select> \
         <label>Fetch top <input type=\"number\" name=\"fetch\" min=\"0\" max=\"5\" value=\"{fetch_top}\" size=\"2\"> md</label> \
         <button type=\"submit\">Search</button>\
         </form>",
         sel_gen = if category == Category::General { " selected" } else { "" },
+        sel_news = if category == Category::News { " selected" } else { "" },
         sel_tech = if category == Category::Tech { " selected" } else { "" },
         sel_ref = if category == Category::Reference { " selected" } else { "" },
+        t_any = if time_range == TimeRange::Any { " selected" } else { "" },
+        t_day = if time_range == TimeRange::Day { " selected" } else { "" },
+        t_week = if time_range == TimeRange::Week { " selected" } else { "" },
+        t_month = if time_range == TimeRange::Month { " selected" } else { "" },
+        t_year = if time_range == TimeRange::Year { " selected" } else { "" },
     );
 
     if let Some(resp) = response {
@@ -470,10 +496,10 @@ fn render_page(
         // POST-based pagination keeps queries out of URLs and browser history.
         out.push_str("<nav>");
         if page > 1 {
-            write_page_form(&mut out, query, category, page - 1, fetch_top, "Previous");
+            write_page_form(&mut out, query, category, time_range, page - 1, fetch_top, "Previous");
         }
         let _ = write!(out, " <span>Page {page}</span> ");
-        write_page_form(&mut out, query, category, page + 1, fetch_top, "Next");
+        write_page_form(&mut out, query, category, time_range, page + 1, fetch_top, "Next");
         out.push_str("</nav>");
     }
 
@@ -488,6 +514,7 @@ fn write_page_form(
     out: &mut String,
     query: &str,
     category: Category,
+    time_range: TimeRange,
     target_page: usize,
     fetch_top: usize,
     label: &str,
@@ -497,6 +524,7 @@ fn write_page_form(
     let _ = write!(
         out,
         "\"><input type=\"hidden\" name=\"category\" value=\"{category}\">\
+        <input type=\"hidden\" name=\"time\" value=\"{time_range}\">\
         <input type=\"hidden\" name=\"page\" value=\"{target_page}\">\
         <input type=\"hidden\" name=\"fetch\" value=\"{fetch_top}\">\
         <button type=\"submit\">{label}</button></form>"
