@@ -16,9 +16,15 @@ struct Candidate {
     snippet: String,
     score: f64,
     engines: Vec<String>,
+    from_primary: bool,
     best_rank: usize,
     published: Option<String>,
     thumbnail_url: Option<String>,
+}
+
+#[inline]
+fn is_primary_engine_id(id: &str) -> bool {
+    matches!(id, "bing" | "ddg" | "brave" | "mojeek")
 }
 
 /// Deduplicate hits across engines by canonical URL and rank via weighted
@@ -54,6 +60,9 @@ pub fn fuse_results(
                     if !existing.engines.iter().any(|e| e == &hit.engine) {
                         existing.engines.push(hit.engine.clone());
                     }
+                    if is_primary_engine_id(&hit.engine) {
+                        existing.from_primary = true;
+                    }
                     // Prefer HTTPS display URL over HTTP.
                     if existing.url.starts_with("http://") && canon.display.starts_with("https://")
                     {
@@ -83,6 +92,7 @@ pub fn fuse_results(
                             host: canon.host,
                             snippet: hit.snippet.clone(),
                             score: rrf_delta,
+                            from_primary: is_primary_engine_id(&hit.engine),
                             engines: vec![hit.engine.clone()],
                             best_rank: rank,
                             published: hit.published.clone(),
@@ -124,9 +134,19 @@ pub fn fuse_results(
                     })
                     .count();
                 let coverage = any_matched as f64 / query_terms.len() as f64;
-                // Demote noisy partial-term matches (e.g. matching only "language" for "blood language").
-                if query_terms.len() >= 2 && any_matched < query_terms.len() {
+                // Only aggressively demote partial-term matches from supplemental engines
+                // (e.g. MDN matching only "language" for "blood language"). Primary web engines
+                // already rank on full-page text, not just short snippets.
+                if !c.from_primary && query_terms.len() >= 2 && any_matched < query_terms.len() {
                     c.score *= 0.55 + 0.45 * coverage;
+                }
+                // Official site / docs boost when a distinctive query term matches the host itself
+                // (e.g. "hyronic" -> docs.hyronic.dev, "tokio" -> tokio.rs).
+                let host_matches = query_terms
+                    .iter()
+                    .any(|term| term.len() >= 4 && contains_ascii_ci(&c.host, term));
+                if host_matches {
+                    c.score += 0.006;
                 }
                 c.score += 0.004 * (title_url_matched as f64 / query_terms.len() as f64);
             }

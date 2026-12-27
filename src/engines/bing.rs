@@ -39,6 +39,7 @@ impl SearchEngine for BingEngine {
             let mut params: Vec<(&str, &str)> = vec![
                 ("q", query.text.as_str()),
                 ("first", first.as_str()),
+                ("count", "15"),
             ];
             let freshness = match query.time_range {
                 TimeRange::Day => Some("ex1:\"ez1\""),
