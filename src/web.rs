@@ -987,11 +987,9 @@ input[type=search]{flex:1;min-width:0;height:100%;border:0;background:transparen
 .controls{display:flex;gap:.4rem;align-items:center;flex-shrink:0}\
 .sel{position:relative;display:inline-flex;align-items:center}\
 .sel::after{content:'';position:absolute;right:.65rem;top:50%;width:5px;height:5px;border-right:1.5px solid var(--mut);border-bottom:1.5px solid var(--mut);transform:translateY(-65%) rotate(45deg);pointer-events:none}\
-select,input[type=number]{font:inherit;font-size:.82rem;height:2.35rem;line-height:normal;padding:0 .65rem;border:1px solid var(--rule);border-radius:6px;background:var(--surf);color:var(--fg);margin:0;outline:none;vertical-align:middle}\
-select{appearance:none;-webkit-appearance:none;padding-right:1.85rem;cursor:pointer}\
-select:focus,input[type=number]:focus,.pager button:focus-visible{outline:none;border-color:var(--acc);box-shadow:0 0 0 2px var(--acc-bg)}\
+select{font:inherit;font-size:.82rem;height:2.35rem;line-height:normal;padding:0 1.85rem 0 .65rem;border:1px solid var(--rule);border-radius:6px;background:var(--surf);color:var(--fg);margin:0;outline:none;vertical-align:middle;appearance:none;-webkit-appearance:none;cursor:pointer}\
+select:focus,.pager button:focus-visible{outline:none;border-color:var(--acc);box-shadow:0 0 0 2px var(--acc-bg)}\
 a:focus-visible,summary:focus-visible,.tabs button:focus-visible,.qbox button:focus-visible{outline:1px solid var(--acc);outline-offset:2px}\
-input[type=number]{width:3.2rem;text-align:center}\
 .tabs{display:flex;gap:.15rem;margin-top:.65rem;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}\
 .tabs::-webkit-scrollbar{display:none}\
 .tabs form{margin:0;flex-shrink:0}\
@@ -1052,7 +1050,7 @@ summary{cursor:pointer;font-size:.8rem;color:var(--mut)}\
 .top-row{flex-direction:column;align-items:stretch;gap:.55rem}\
 .qbox{flex:0 0 auto;width:100%}\
 .controls{width:100%}.controls .sel{flex:1}.controls select{width:100%}\
-select,input[type=number]{font-size:16px}\
+select{font-size:16px}\
 .home form.search{flex-direction:column;align-items:stretch}\
 .home form.search .sel,.home form.search select{width:100%}\
 .foot{flex-direction:column;align-items:flex-start}\
@@ -1139,9 +1137,7 @@ fn render_page(
     }
     let _ = write!(
         out,
-        "</select></span>\
-        <input type=\"number\" name=\"fetch\" min=\"0\" max=\"5\" value=\"{fetch_top}\" title=\"Extract Markdown for top N results\">\
-        </div></form></div><nav class=\"tabs\">"
+        "</select></span></div></form></div><nav class=\"tabs\">"
     );
 
     for &cat in ALL_CATEGORIES {
