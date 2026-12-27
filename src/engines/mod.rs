@@ -3,8 +3,10 @@ pub mod arxiv;
 pub mod bing;
 pub mod bing_news;
 pub mod brave;
+pub mod code;
 pub mod crates_io;
 pub mod crossref;
+pub mod custom;
 pub mod ddg;
 pub mod github;
 pub mod hn;
@@ -72,6 +74,9 @@ pub fn default_engines() -> Vec<Arc<dyn SearchEngine>> {
         Arc::new(crates_io::CratesIoEngine),
         Arc::new(npm::NpmEngine),
         Arc::new(archwiki::ArchWikiEngine),
+        Arc::new(code::DocsRsEngine),
+        Arc::new(code::PkgGoEngine),
+        Arc::new(code::RubyGemsEngine),
         // Reference / academic engines
         Arc::new(openalex::OpenAlexEngine),
         Arc::new(arxiv::ArxivEngine),

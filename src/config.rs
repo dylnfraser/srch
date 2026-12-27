@@ -3,6 +3,24 @@ use std::time::Duration;
 
 use foldhash::{HashMap, HashMapExt};
 
+use crate::types::Category;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CustomEngineFormat {
+    Rss,
+    Atom,
+    Json,
+}
+
+#[derive(Debug, Clone)]
+pub struct CustomEngineConfig {
+    pub id: String,
+    pub url_template: String,
+    pub format: CustomEngineFormat,
+    pub category: Category,
+    pub weight: f64,
+}
+
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
     /// Hard per-engine timeout for SERP fetches.
@@ -45,6 +63,8 @@ pub struct EngineConfig {
     pub block_domains: Vec<String>,
     /// Domains to boost in ranking (suffix-matched, e.g. `docs.rs`).
     pub boost_domains: Vec<String>,
+    /// User-defined RSS/Atom/JSON engines from `[[engine]]` blocks in `config.toml`.
+    pub custom_engines: Vec<CustomEngineConfig>,
     /// Per-IP rate limit (requests per minute) for `srch serve` (0 = unlimited).
     pub rate_limit_per_min: u32,
 }
@@ -74,6 +94,7 @@ impl Default for EngineConfig {
             engine_weights: HashMap::new(),
             block_domains: Vec::new(),
             boost_domains: Vec::new(),
+            custom_engines: Vec::new(),
             rate_limit_per_min: 60,
         }
     }
@@ -91,18 +112,52 @@ impl EngineConfig {
         cfg
     }
 
-    /// Zero-dependency TOML-subset parser supporting top-level keys, string arrays, and `[weights]`.
+    /// Zero-dependency TOML-subset parser supporting top-level keys, string arrays, `[weights]`, and `[[engine]]`.
     pub fn apply_toml(&mut self, content: &str) {
-        let mut in_weights = false;
+        #[derive(PartialEq, Eq)]
+        enum Section {
+            Root,
+            Weights,
+            Engine,
+        }
+
+        let mut section = Section::Root;
+        let mut current_engine: Option<CustomEngineConfig> = None;
+
+        let flush_engine = |cur: &mut Option<CustomEngineConfig>, out: &mut Vec<CustomEngineConfig>| {
+            if let Some(eng) = cur.take()
+                && !eng.id.is_empty()
+                && !eng.url_template.is_empty()
+            {
+                out.push(eng);
+            }
+        };
 
         for raw_line in content.lines() {
             let line = strip_toml_comment(raw_line).trim();
             if line.is_empty() {
                 continue;
             }
+            if line == "[[engine]]" {
+                flush_engine(&mut current_engine, &mut self.custom_engines);
+                current_engine = Some(CustomEngineConfig {
+                    id: String::new(),
+                    url_template: String::new(),
+                    format: CustomEngineFormat::Json,
+                    category: Category::General,
+                    weight: 1.0,
+                });
+                section = Section::Engine;
+                continue;
+            }
             if line.starts_with('[') && line.ends_with(']') {
-                let section = line[1..line.len() - 1].trim();
-                in_weights = section.eq_ignore_ascii_case("weights");
+                flush_engine(&mut current_engine, &mut self.custom_engines);
+                let name = line[1..line.len() - 1].trim();
+                section = if name.eq_ignore_ascii_case("weights") {
+                    Section::Weights
+                } else {
+                    Section::Root
+                };
                 continue;
             }
 
@@ -112,13 +167,50 @@ impl EngineConfig {
             let key = raw_key.trim();
             let val = raw_val.trim();
 
-            if in_weights {
-                if let Ok(w) = val.parse::<f64>()
-                    && w > 0.0
-                {
-                    self.engine_weights.insert(key.to_ascii_lowercase(), w);
+            match section {
+                Section::Weights => {
+                    if let Ok(w) = val.parse::<f64>()
+                        && w > 0.0
+                    {
+                        self.engine_weights.insert(key.to_ascii_lowercase(), w);
+                    }
+                    continue;
                 }
-                continue;
+                Section::Engine => {
+                    if let Some(eng) = current_engine.as_mut() {
+                        match key {
+                            "id" => eng.id = unquote(val).to_ascii_lowercase(),
+                            "url" => eng.url_template = unquote(val),
+                            "format" => {
+                                eng.format = match unquote(val).to_ascii_lowercase().as_str() {
+                                    "rss" => CustomEngineFormat::Rss,
+                                    "atom" => CustomEngineFormat::Atom,
+                                    _ => CustomEngineFormat::Json,
+                                };
+                            }
+                            "category" => {
+                                eng.category = match unquote(val).to_ascii_lowercase().as_str() {
+                                    "news" => Category::News,
+                                    "images" => Category::Images,
+                                    "tech" => Category::Tech,
+                                    "code" => Category::Code,
+                                    "reference" => Category::Reference,
+                                    _ => Category::General,
+                                };
+                            }
+                            "weight" => {
+                                if let Ok(w) = val.parse::<f64>()
+                                    && w > 0.0
+                                {
+                                    eng.weight = w;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    continue;
+                }
+                Section::Root => {}
             }
 
             match key {
@@ -176,6 +268,7 @@ impl EngineConfig {
                 _ => {}
             }
         }
+        flush_engine(&mut current_engine, &mut self.custom_engines);
     }
 }
 

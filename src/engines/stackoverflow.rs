@@ -7,7 +7,7 @@ use crate::types::{Category, SearchHit, SearchQuery};
 
 pub struct StackOverflowEngine;
 
-const CATEGORIES: &[Category] = &[Category::Tech];
+const CATEGORIES: &[Category] = &[Category::Tech, Category::Code];
 
 #[derive(Deserialize)]
 struct SeResponse {

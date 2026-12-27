@@ -37,7 +37,7 @@ struct TaskResult {
 
 impl Metasearch {
     pub fn new(config: EngineConfig) -> Result<Self> {
-        let engines: Vec<Arc<dyn SearchEngine>> = default_engines()
+        let mut engines: Vec<Arc<dyn SearchEngine>> = default_engines()
             .into_iter()
             .filter(|e| {
                 !config
@@ -46,6 +46,11 @@ impl Metasearch {
                     .any(|d| d.eq_ignore_ascii_case(e.id()))
             })
             .collect();
+        for custom in &config.custom_engines {
+            engines.push(Arc::new(crate::engines::custom::CustomEngine::from_config(
+                custom.clone(),
+            )));
+        }
         Self::with_engines(config, engines)
     }
 

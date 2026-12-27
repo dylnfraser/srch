@@ -11,6 +11,7 @@ pub enum Category {
     News,
     Images,
     Tech,
+    Code,
     Reference,
 }
 
@@ -21,6 +22,7 @@ impl fmt::Display for Category {
             Category::News => write!(f, "news"),
             Category::Images => write!(f, "images"),
             Category::Tech => write!(f, "tech"),
+            Category::Code => write!(f, "code"),
             Category::Reference => write!(f, "reference"),
         }
     }

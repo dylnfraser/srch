@@ -5,19 +5,22 @@ edition = "2024"
 description = "Fast, efficient metasearch engine in Rust powered by crwlr"
 
 [features]
-default = []
+default = ["tui"]
 browser = ["crwlr/browser"]
+tui = ["dep:ratatui", "dep:crossterm"]
 
 [dependencies]
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "http2", "tokio", "query", "form", "json"] }
 clap = { version = "4", default-features = false, features = ["std", "help", "usage", "error-context", "derive", "env"] }
+crossterm = { version = "0.28", optional = true }
 crwlr = { git = "https://github.com/dylnfraser/crwlr", default-features = false }
 dom_query = "0.30"
 foldhash = "0.2"
 futures-util = { version = "0.3", default-features = false, features = ["std", "alloc"] }
 mimalloc = "0.1"
 pulldown-cmark = { version = "0.13", default-features = false }
+ratatui = { version = "0.29", default-features = false, features = ["crossterm"], optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "brotli", "deflate", "http2", "json", "hickory-dns", "socks"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
@@ -29,6 +32,10 @@ url = { version = "2", features = ["serde"] }
 
 [dev-dependencies]
 wiremock = "0.6"
+
+[[bench]]
+name = "hot_path"
+harness = false
 
 [profile.release]
 opt-level = 3

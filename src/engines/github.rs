@@ -8,7 +8,7 @@ use crate::types::{Category, SearchHit, SearchQuery};
 
 pub struct GitHubEngine;
 
-const CATEGORIES: &[Category] = &[Category::Tech];
+const CATEGORIES: &[Category] = &[Category::Tech, Category::Code];
 
 #[derive(Deserialize)]
 struct GhResponse {
