@@ -88,7 +88,7 @@ impl Default for EngineConfig {
                 .ok()
                 .filter(|s| !s.trim().is_empty()),
             doh: true,
-            connect_timeout: Duration::from_millis(600),
+            connect_timeout: Duration::from_millis(850),
             enrich_timeout: Duration::from_secs(4),
             enforce_ssrf: true,
             disk_cache: true,

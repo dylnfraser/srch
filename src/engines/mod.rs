@@ -88,14 +88,34 @@ pub fn default_engines() -> Vec<Arc<dyn SearchEngine>> {
 }
 
 /// Execute a single non-retrying request with a hard byte cap, neutral rotating
-/// User-Agent, and rate-limit detection.
+/// browser User-Agent, and rate-limit detection (for HTML SERP engines).
 pub async fn fetch_capped_text(
     engine: &'static str,
     req: RequestBuilder,
     max_bytes: usize,
 ) -> Result<String> {
+    fetch_capped_with_ua(engine, req, crate::privacy::next_user_agent(), max_bytes).await
+}
+
+/// Execute a single non-retrying request with a clean API client User-Agent
+/// (for public JSON/MediaWiki APIs that reject spoofed browser UAs).
+pub async fn fetch_capped_api_text(
+    engine: &'static str,
+    req: RequestBuilder,
+    max_bytes: usize,
+) -> Result<String> {
+    fetch_capped_with_ua(engine, req, "srch/0.1 (+https://github.com/dylnfraser/srch)", max_bytes)
+        .await
+}
+
+async fn fetch_capped_with_ua(
+    engine: &'static str,
+    req: RequestBuilder,
+    user_agent: &str,
+    max_bytes: usize,
+) -> Result<String> {
     let mut resp = req
-        .header(reqwest::header::USER_AGENT, crate::privacy::next_user_agent())
+        .header(reqwest::header::USER_AGENT, user_agent)
         .send()
         .await
         .map_err(|source| SearchError::Http { engine, source })?;

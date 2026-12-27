@@ -2,7 +2,7 @@ use foldhash::HashMap;
 use reqwest::Client;
 use serde::Deserialize;
 
-use crate::engines::{BoxFuture, SearchEngine, collapse_ws, fetch_capped_text};
+use crate::engines::{BoxFuture, SearchEngine, collapse_ws, fetch_capped_api_text};
 use crate::error::{Result, SearchError};
 use crate::types::{Category, SearchHit, SearchQuery};
 
@@ -61,7 +61,7 @@ impl SearchEngine for OpenverseImagesEngine {
                     ("page_size", page_size.as_str()),
                 ]);
 
-            let body = fetch_capped_text(self.id(), req, max_bytes).await?;
+            let body = fetch_capped_api_text(self.id(), req, max_bytes).await?;
             let parsed: OpenverseResponse =
                 serde_json::from_str(&body).map_err(|e| SearchError::Parse {
                     engine: self.id(),
@@ -172,7 +172,7 @@ impl SearchEngine for WikimediaImagesEngine {
                     ("format", "json"),
                 ]);
 
-            let body = fetch_capped_text(self.id(), req, max_bytes).await?;
+            let body = fetch_capped_api_text(self.id(), req, max_bytes).await?;
             let parsed: CommonsResponse =
                 serde_json::from_str(&body).map_err(|e| SearchError::Parse {
                     engine: self.id(),

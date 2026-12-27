@@ -1,7 +1,7 @@
 use reqwest::Client;
 use serde::Deserialize;
 
-use crate::engines::{BoxFuture, SearchEngine, fetch_capped_text, strip_html_tags};
+use crate::engines::{BoxFuture, SearchEngine, fetch_capped_api_text, strip_html_tags};
 use crate::error::{Result, SearchError};
 use crate::types::{Category, SearchHit, SearchQuery};
 
@@ -68,7 +68,7 @@ impl SearchEngine for ArchWikiEngine {
                     ("utf8", "1"),
                 ]);
 
-            let body = fetch_capped_text(self.id(), req, max_bytes).await?;
+            let body = fetch_capped_api_text(self.id(), req, max_bytes).await?;
             let parsed: ArchWikiResponse =
                 serde_json::from_str(&body).map_err(|e| SearchError::Parse {
                     engine: self.id(),
