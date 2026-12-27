@@ -529,7 +529,7 @@ input[type=number]{width:3.2rem;text-align:center}\
 .tabs button{border:0;border-bottom:2px solid transparent;background:transparent;color:var(--mut);padding:.45rem .65rem;cursor:pointer;font-size:.78rem;white-space:nowrap}\
 .tabs button:hover{color:var(--fg)}\
 .tabs button.active{color:var(--fg);border-bottom-color:var(--acc)}\
-main.wrap{padding-top:1.15rem;padding-bottom:2rem}\
+main.wrap{padding-top:1.15rem;padding-bottom:1.25rem}\
 .meta{color:var(--mut);font-size:.78rem;margin:0 0 .85rem;line-height:1.5;overflow-wrap:anywhere}\
 .meta-bar{display:flex;flex-wrap:wrap;align-items:baseline;gap:.5rem;margin:0 0 .9rem}\
 .meta-bar .meta{margin:0}\
@@ -560,10 +560,11 @@ ul.results{list-style:none;padding:0;margin:0;display:flex;flex-direction:column
 .img-card span{font-size:.78rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\
 details{margin-top:.55rem;border:1px solid var(--rule);border-radius:5px;padding:.45rem .7rem;background:var(--surf)}\
 summary{cursor:pointer;font-size:.8rem;color:var(--mut)}\
-.pager{display:flex;gap:.5rem;align-items:center;margin:1.75rem 0 0;padding-top:1rem;border-top:1px solid var(--rule)}\
+.pager{display:flex;gap:.5rem;align-items:center;margin:1.5rem 0 0}\
 .pager form{margin:0}.pager button{border:1px solid var(--rule);border-radius:5px;background:var(--surf);color:var(--fg);padding:.35rem .7rem;cursor:pointer;font-size:.8rem}\
 .pager button:hover{border-color:var(--acc)}\
-.foot{border-top:1px solid var(--rule);padding:1rem 0 1.5rem;margin-top:1.5rem;color:var(--mut);font-size:.76rem;display:flex;justify-content:space-between;flex-wrap:wrap;gap:.5rem}\
+.foot{border-top:1px solid var(--rule);padding:1rem 0 2rem;margin-top:.25rem;color:var(--mut);font-size:.76rem;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.5rem}\
+.foot a{color:var(--mut)}.foot a:hover{color:var(--fg)}\
 .reader{max-width:44rem;padding-top:1.25rem;padding-bottom:3rem}\
 .rhead{display:flex;justify-content:space-between;align-items:center;gap:.75rem;padding-bottom:.75rem;border-bottom:1px solid var(--rule);margin-bottom:.75rem}\
 .url{font-size:.78rem;color:var(--mut);word-break:break-all;margin:0 0 1rem}\
