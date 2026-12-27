@@ -506,11 +506,12 @@ a{color:var(--fg);text-decoration:none}a:hover{text-decoration:underline}\
 .home{min-height:82vh;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;gap:1rem;padding:2rem 1.15rem}\
 .home .brand{font-size:2.35rem}\
 .home .sub{color:var(--mut);font-size:.82rem;margin:-.45rem 0 .2rem}\
-.home form.search{width:100%;max-width:36rem;justify-content:center}\
+.home form.search{flex:0 0 auto;width:100%;max-width:36rem;justify-content:center}\
 .home .meta{text-wrap:balance;max-width:34rem}\
 .top{border-bottom:1px solid var(--rule);padding:.85rem 0 0;background:var(--bg)}\
 .top-row{display:flex;align-items:center;gap:.8rem;flex-wrap:wrap}\
-form.search{display:flex;flex:1;gap:.45rem;align-items:center;flex-wrap:wrap;min-width:0}\
+form.search{display:flex;gap:.45rem;align-items:center;flex-wrap:wrap;min-width:0}\
+.top-row form.search{flex:1}\
 .qbox{display:flex;flex:1 1 16rem;min-width:0;border:1px solid var(--rule);border-radius:6px;background:var(--surf);overflow:hidden}\
 .qbox:focus-within{border-color:var(--acc);box-shadow:0 0 0 2px var(--acc-bg)}\
 input[type=search]{flex:1;min-width:0;border:0;background:transparent;color:var(--fg);font:inherit;padding:.5rem .75rem;outline:none}\
@@ -525,7 +526,7 @@ input[type=number]{width:3.2rem}\
 .tabs button{border:0;border-bottom:2px solid transparent;background:transparent;color:var(--mut);padding:.45rem .65rem;cursor:pointer;font-size:.78rem;white-space:nowrap}\
 .tabs button:hover{color:var(--fg)}\
 .tabs button.active{color:var(--fg);border-bottom-color:var(--acc)}\
-main{padding:1.1rem 0 2rem}\
+main.wrap{padding-top:1.15rem;padding-bottom:2rem}\
 .meta{color:var(--mut);font-size:.78rem;margin:0 0 .85rem;line-height:1.5;overflow-wrap:anywhere}\
 .instant{background:var(--surf);border:1px solid var(--rule);border-left:2px solid var(--acc);border-radius:6px;padding:.75rem 1rem;margin:0 0 1.15rem;overflow-wrap:anywhere}\
 .instant .px{font-size:.72rem;color:var(--mut);text-transform:uppercase}\
@@ -569,7 +570,7 @@ summary{cursor:pointer;font-size:.8rem;color:var(--mut)}\
 .prose th,.prose td{border:1px solid var(--rule);padding:.4rem .55rem;text-align:left}\
 @media(max-width:600px){\
 .top-row{flex-direction:column;align-items:stretch;gap:.55rem}\
-.qbox{flex:1 1 100%}\
+.qbox{flex:0 0 auto;width:100%}\
 .controls{width:100%}.controls select{flex:1}\
 .home form.search{flex-direction:column;align-items:stretch}\
 .home form.search select{width:100%}\
