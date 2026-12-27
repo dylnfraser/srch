@@ -3,10 +3,11 @@ use std::fmt::Write as _;
 use std::hash::BuildHasher;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use axum::Router;
+use axum::body::Bytes;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Form, Path, Query, Request, State};
 use axum::http::header::{
     CACHE_CONTROL, CONTENT_TYPE, HeaderName, HeaderValue, REFERRER_POLICY, RETRY_AFTER,
@@ -17,6 +18,7 @@ use axum::response::{Html, IntoResponse, Json, Redirect, Response};
 use axum::routing::get;
 use foldhash::{HashMap, HashMapExt};
 use serde::Deserialize;
+use tower_http::compression::CompressionLayer;
 use url::Url;
 
 use crate::enrich::fetch_single_markdown;
@@ -88,37 +90,32 @@ impl IpRateLimiter {
 }
 
 struct StoredSearch {
-    query: String,
-    category: Category,
-    time_range: TimeRange,
-    fetch_top: usize,
-    page: usize,
-    response: Arc<SearchResponse>,
+    html: Bytes,
     expires_at: Instant,
 }
 
-/// Ephemeral in-memory PRG (Post-Redirect-Get) store keyed by opaque random tokens.
-/// Keeps queries out of URLs/history while eliminating browser `ERR_CACHE_MISS` on Back.
+/// Ephemeral in-memory PRG (Post-Redirect-Get) store holding pre-rendered HTML `Bytes`
+/// keyed by opaque random tokens (~20ns Back/Reload, zero query text in URLs/history).
 struct ResultStore {
-    entries: Mutex<HashMap<String, StoredSearch>>,
+    entries: RwLock<HashMap<String, StoredSearch>>,
     counter: AtomicU64,
 }
 
 impl ResultStore {
     fn new() -> Self {
         Self {
-            entries: Mutex::new(HashMap::with_capacity(64)),
+            entries: RwLock::new(HashMap::with_capacity(64)),
             counter: AtomicU64::new(1),
         }
     }
 
-    fn insert(&self, entry: StoredSearch) -> String {
+    fn insert(&self, html: Bytes, ttl: Duration) -> String {
         let seq = self.counter.fetch_add(1, Ordering::Relaxed);
         let h1 = RandomState::new().hash_one((seq, Instant::now()));
         let h2 = RandomState::new().hash_one((h1, seq.wrapping_mul(0x9e3779b97f4a7c15)));
         let token = format!("{h1:016x}{h2:016x}");
 
-        if let Ok(mut map) = self.entries.lock() {
+        if let Ok(mut map) = self.entries.write() {
             let now = Instant::now();
             if map.len() >= 256 {
                 map.retain(|_, v| v.expires_at > now);
@@ -126,23 +123,90 @@ impl ResultStore {
                     map.clear();
                 }
             }
-            map.insert(token.clone(), entry);
+            map.insert(
+                token.clone(),
+                StoredSearch {
+                    html,
+                    expires_at: now + ttl,
+                },
+            );
         }
         token
     }
 
-    fn get(&self, token: &str) -> Option<(String, Category, TimeRange, usize, usize, Arc<SearchResponse>)> {
+    #[inline]
+    fn get(&self, token: &str) -> Option<Bytes> {
         let now = Instant::now();
-        let map = self.entries.lock().ok()?;
-        let item = map.get(token).filter(|v| v.expires_at > now)?;
-        Some((
-            item.query.clone(),
-            item.category,
-            item.time_range,
-            item.fetch_top,
-            item.page,
-            Arc::clone(&item.response),
-        ))
+        let map = self.entries.read().ok()?;
+        map.get(token)
+            .filter(|v| v.expires_at > now)
+            .map(|v| v.html.clone())
+    }
+}
+
+struct CachedImage {
+    content_type: HeaderValue,
+    bytes: Bytes,
+    expires_at: Instant,
+}
+
+/// Bounded in-memory thumbnail cache for `/img` (max 128 images / 32 MiB, 10 min TTL).
+struct ImageCache {
+    entries: RwLock<HashMap<String, CachedImage>>,
+    total_bytes: AtomicU64,
+}
+
+impl ImageCache {
+    const MAX_ENTRIES: usize = 128;
+    const MAX_TOTAL_BYTES: u64 = 32 * 1024 * 1024;
+
+    fn new() -> Self {
+        Self {
+            entries: RwLock::new(HashMap::with_capacity(64)),
+            total_bytes: AtomicU64::new(0),
+        }
+    }
+
+    #[inline]
+    fn get(&self, url: &str) -> Option<(HeaderValue, Bytes)> {
+        let now = Instant::now();
+        let map = self.entries.read().ok()?;
+        let item = map.get(url).filter(|v| v.expires_at > now)?;
+        Some((item.content_type.clone(), item.bytes.clone()))
+    }
+
+    fn insert(&self, url: String, content_type: HeaderValue, bytes: Bytes) {
+        let size = bytes.len() as u64;
+        if size > 2 * 1024 * 1024 {
+            return; // Don't cache oversized images in memory.
+        }
+        if let Ok(mut map) = self.entries.write() {
+            let now = Instant::now();
+            if map.len() >= Self::MAX_ENTRIES
+                || self.total_bytes.load(Ordering::Relaxed) + size > Self::MAX_TOTAL_BYTES
+            {
+                map.retain(|_, v| v.expires_at > now);
+                let remaining: u64 = map.values().map(|v| v.bytes.len() as u64).sum();
+                if map.len() >= Self::MAX_ENTRIES || remaining + size > Self::MAX_TOTAL_BYTES {
+                    map.clear();
+                    self.total_bytes.store(0, Ordering::Relaxed);
+                } else {
+                    self.total_bytes.store(remaining, Ordering::Relaxed);
+                }
+            }
+            if let Some(old) = map.insert(
+                url,
+                CachedImage {
+                    content_type,
+                    bytes,
+                    expires_at: now + Duration::from_secs(600),
+                },
+            ) {
+                self.total_bytes
+                    .fetch_sub(old.bytes.len() as u64, Ordering::Relaxed);
+            }
+            self.total_bytes.fetch_add(size, Ordering::Relaxed);
+        }
     }
 }
 
@@ -157,6 +221,7 @@ pub struct AppState {
 struct RouterState {
     app: AppState,
     results: Arc<ResultStore>,
+    images: Arc<ImageCache>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -194,6 +259,7 @@ pub fn build_router(state: AppState) -> Router {
     let router_state = RouterState {
         app: state.clone(),
         results: Arc::new(ResultStore::new()),
+        images: Arc::new(ImageCache::new()),
     };
     Router::new()
         .route("/", get(index_handler))
@@ -209,6 +275,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/search", get(search_json_handler))
         .route("/health", get(health_handler))
         .route("/robots.txt", get(robots_handler))
+        .layer(CompressionLayer::new())
         .layer(DefaultBodyLimit::max(4096))
         .layer(middleware::from_fn_with_state(
             state,
@@ -378,15 +445,17 @@ async fn search_post_handler(
 
     let query = build_query(&params);
     let response = state.app.metasearch.search(&query).await;
-    let token = state.results.insert(StoredSearch {
-        query: params.q,
-        category: params.category,
-        time_range: params.time,
+    let html = render_page(
+        &params.q,
+        params.category,
+        params.time,
         fetch_top,
+        Some(&response),
         page,
-        response,
-        expires_at: Instant::now() + Duration::from_secs(600),
-    });
+    );
+    let token = state
+        .results
+        .insert(Bytes::from(html), Duration::from_secs(600));
     Redirect::to(&format!("/s/{token}"))
 }
 
@@ -394,17 +463,22 @@ async fn stored_search_handler(
     State(state): State<RouterState>,
     Path(token): Path<String>,
 ) -> Response {
-    let Some((q, cat, time_range, fetch_top, page, response)) = state.results.get(&token) else {
+    let Some(html_bytes) = state.results.get(&token) else {
         return Redirect::to("/").into_response();
     };
-    let html = render_page(&q, cat, time_range, fetch_top, Some(&response), page);
     (
         StatusCode::OK,
-        [(
-            CACHE_CONTROL,
-            HeaderValue::from_static("private, max-age=300"),
-        )],
-        Html(html),
+        [
+            (
+                CONTENT_TYPE,
+                HeaderValue::from_static("text/html; charset=utf-8"),
+            ),
+            (
+                CACHE_CONTROL,
+                HeaderValue::from_static("private, max-age=300"),
+            ),
+        ],
+        html_bytes,
     )
         .into_response()
 }
@@ -510,10 +584,25 @@ async fn image_proxy_handler(
     let Ok(url) = Url::parse(&params.url) else {
         return (StatusCode::BAD_REQUEST, "Invalid image URL").into_response();
     };
+    if let Some((ct, cached_bytes)) = state.images.get(url.as_str()) {
+        return (
+            StatusCode::OK,
+            [
+                (CONTENT_TYPE, ct),
+                (
+                    CACHE_CONTROL,
+                    HeaderValue::from_static("private, max-age=300"),
+                ),
+            ],
+            cached_bytes,
+        )
+            .into_response();
+    }
     if !verify_public_url_dns(&url).await {
         return (StatusCode::BAD_REQUEST, "Blocked URL").into_response();
     }
 
+    let url_key = url.as_str().to_string();
     let req = state
         .app
         .metasearch
@@ -571,6 +660,10 @@ async fn image_proxy_handler(
 
     let ct_header = HeaderValue::from_str(&content_type)
         .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
+    let bytes = Bytes::from(buf);
+    state
+        .images
+        .insert(url_key, ct_header.clone(), bytes.clone());
     (
         StatusCode::OK,
         [
@@ -580,7 +673,7 @@ async fn image_proxy_handler(
                 HeaderValue::from_static("private, max-age=300"),
             ),
         ],
-        buf,
+        bytes,
     )
         .into_response()
 }
