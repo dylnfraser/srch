@@ -10,5 +10,7 @@ pub mod md_html;
 pub mod orchestrator;
 pub mod privacy;
 pub mod ranker;
+#[cfg(feature = "tui")]
+pub mod tui;
 pub mod types;
 pub mod web;

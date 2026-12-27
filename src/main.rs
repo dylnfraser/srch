@@ -123,6 +123,17 @@ enum Command {
         timeout_ms: u64,
     },
 
+    /// Launch the interactive keyboard-driven Terminal UI
+    #[cfg(feature = "tui")]
+    Tui {
+        /// Optional initial search query
+        query: Vec<String>,
+
+        /// Initial search category
+        #[arg(short, long, value_enum, default_value_t = Category::General)]
+        category: Category,
+    },
+
     /// List available keyless search engines
     Engines,
 }
@@ -286,6 +297,23 @@ async fn main() -> Result<()> {
                 Some(content) => print!("{content}"),
                 None => anyhow::bail!("failed to extract Markdown from {parsed}"),
             }
+        }
+
+        #[cfg(feature = "tui")]
+        Command::Tui { query, category } => {
+            let mut cfg = EngineConfig::load();
+            if let Some(proxy) = cli.proxy {
+                cfg.proxy = Some(proxy);
+            }
+            let enrich_timeout = cfg.enrich_timeout;
+            let ms = Arc::new(Metasearch::new(cfg)?);
+            let initial = if query.is_empty() {
+                None
+            } else {
+                Some(query.join(" "))
+            };
+            srch::tui::run_tui(Arc::clone(&ms), initial, category, enrich_timeout).await?;
+            ms.shutdown().await;
         }
 
         Command::Engines => {
