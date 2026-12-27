@@ -503,7 +503,7 @@ a{color:var(--fg);text-decoration:none}a:hover{text-decoration:underline}\
 .brand{font-family:'Geist Pixel',ui-monospace,monospace;font-size:1.3rem;color:var(--fg);letter-spacing:.04em;flex-shrink:0}\
 .brand:hover{text-decoration:none;opacity:.75}\
 .wrap{max-width:48rem;margin:0 auto;padding:0 1.15rem}\
-.home{min-height:82vh;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;gap:1rem;padding:2rem 1.15rem}\
+.home{min-height:62vh;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;gap:1rem;padding:1.5rem 1.15rem 3.5rem}\
 .home .brand{font-size:2.35rem}\
 .home .sub{color:var(--mut);font-size:.82rem;margin:-.45rem 0 .2rem}\
 .home form.search{flex:0 0 auto;width:100%;max-width:36rem;justify-content:center}\
