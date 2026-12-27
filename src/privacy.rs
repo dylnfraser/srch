@@ -39,7 +39,7 @@ pub fn next_user_agent() -> &'static str {
 /// - Fast connect timeout (`600ms`) + `tcp_nodelay(true)`
 /// - Zero cookie storage
 /// - Optional SOCKS5 / HTTP proxy (e.g. Tor)
-pub fn build_search_client(config: &EngineConfig) -> Result<Client> {
+pub fn build_search_client(config: &EngineConfig) -> Result<(Client, Option<Arc<DohResolver>>)> {
     let ua = config
         .user_agent
         .as_deref()
@@ -67,10 +67,14 @@ pub fn build_search_client(config: &EngineConfig) -> Result<Client> {
         .http2_keep_alive_timeout(Duration::from_secs(10))
         .http2_keep_alive_while_idle(true);
 
-    if config.doh && config.proxy.is_none() {
-        if let Ok(resolver) = DohResolver::new() {
-            builder = builder.dns_resolver(Arc::new(resolver));
-        }
+    let doh_resolver = if config.doh && config.proxy.is_none() {
+        DohResolver::new().ok().map(Arc::new)
+    } else {
+        None
+    };
+
+    if let Some(ref resolver) = doh_resolver {
+        builder = builder.dns_resolver(Arc::clone(resolver));
     }
 
     if let Some(proxy_url) = &config.proxy {
@@ -81,10 +85,11 @@ pub fn build_search_client(config: &EngineConfig) -> Result<Client> {
         builder = builder.proxy(proxy);
     }
 
-    builder.build().map_err(|source| SearchError::Http {
+    let client = builder.build().map_err(|source| SearchError::Http {
         engine: "client-init",
         source,
-    })
+    })?;
+    Ok((client, doh_resolver))
 }
 
 #[derive(Deserialize)]
@@ -133,40 +138,30 @@ impl DohResolver {
             cache: Arc::new(RwLock::new(HashMap::with_capacity(64))),
         })
     }
-}
 
-impl Resolve for DohResolver {
-    fn resolve(&self, name: Name) -> Resolving {
-        let host = name.as_str().to_ascii_lowercase();
-        let client = self.client.clone();
-        let cache = Arc::clone(&self.cache);
+    /// Resolve a hostname to IP addresses via encrypted DoH (`1.1.1.1`) with in-memory TTL
+    /// caching and automatic fallback to OS DNS if DoH is unreachable.
+    pub async fn resolve_ips(&self, raw_host: &str) -> std::result::Result<Vec<IpAddr>, std::io::Error> {
+        let host = raw_host.to_ascii_lowercase();
 
-        Box::pin(async move {
-            // Fast path: in-memory TTL cache hit (~30ns).
-            if let Ok(guard) = cache.read()
-                && let Some(entry) = guard.get(&host)
-                && entry.expires_at > Instant::now()
-            {
-                let addrs: Vec<SocketAddr> =
-                    entry.ips.iter().map(|&ip| SocketAddr::new(ip, 0)).collect();
-                let iter: Addrs = Box::new(addrs.into_iter());
-                return Ok(iter);
-            }
+        // Fast path: in-memory TTL cache hit (~30ns).
+        if let Ok(guard) = self.cache.read()
+            && let Some(entry) = guard.get(&host)
+            && entry.expires_at > Instant::now()
+        {
+            return Ok(entry.ips.clone());
+        }
 
-            // Query Cloudflare DoH directly by IP (no bootstrap DNS needed).
-            let resp = client
-                .get("https://1.1.1.1/dns-query")
-                .query(&[("name", host.as_str()), ("type", "A")])
-                .header(reqwest::header::ACCEPT, "application/dns-json")
-                .send()
-                .await
-                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;
-
-            let parsed: DohResponse = resp
-                .json()
-                .await
-                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;
-
+        // Try encrypted DoH first.
+        if let Ok(resp) = self
+            .client
+            .get("https://1.1.1.1/dns-query")
+            .query(&[("name", host.as_str()), ("type", "A")])
+            .header(reqwest::header::ACCEPT, "application/dns-json")
+            .send()
+            .await
+            && let Ok(parsed) = resp.json::<DohResponse>().await
+        {
             let mut ips = Vec::new();
             let mut min_ttl = 300u64;
             for ans in parsed.answer {
@@ -179,29 +174,56 @@ impl Resolve for DohResolver {
                     }
                 }
             }
-
-            if ips.is_empty() {
-                return Err(Box::new(std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    format!("DoH returned no records for {host}"),
-                )) as Box<dyn std::error::Error + Send + Sync>);
-            }
-
-            let ttl = Duration::from_secs(min_ttl.clamp(30, 600));
-            if let Ok(mut guard) = cache.write() {
-                if guard.len() > 512 {
-                    let now = Instant::now();
-                    guard.retain(|_, v| v.expires_at > now);
+            if !ips.is_empty() {
+                let ttl = Duration::from_secs(min_ttl.clamp(30, 600));
+                if let Ok(mut guard) = self.cache.write() {
+                    if guard.len() > 512 {
+                        let now = Instant::now();
+                        guard.retain(|_, v| v.expires_at > now);
+                    }
+                    guard.insert(
+                        host,
+                        DohCacheEntry {
+                            ips: ips.clone(),
+                            expires_at: Instant::now() + ttl,
+                        },
+                    );
                 }
-                guard.insert(
-                    host,
-                    DohCacheEntry {
-                        ips: ips.clone(),
-                        expires_at: Instant::now() + ttl,
-                    },
-                );
+                return Ok(ips);
             }
+        }
 
+        // Fallback to OS resolver if DoH is blocked or offline (e.g. captive portal / LAN).
+        let addrs = tokio::time::timeout(
+            Duration::from_millis(800),
+            tokio::net::lookup_host((host.as_str(), 0)),
+        )
+        .await
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "DNS lookup timed out"))??;
+
+        let ips: Vec<IpAddr> = addrs.map(|a| a.ip()).collect();
+        if ips.is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("no DNS records for {host}"),
+            ));
+        }
+        Ok(ips)
+    }
+}
+
+impl Resolve for DohResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().to_string();
+        let client = self.client.clone();
+        let cache = Arc::clone(&self.cache);
+
+        Box::pin(async move {
+            let resolver = DohResolver { client, cache };
+            let ips = resolver
+                .resolve_ips(&host)
+                .await
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;
             let addrs: Vec<SocketAddr> = ips.into_iter().map(|ip| SocketAddr::new(ip, 0)).collect();
             let iter: Addrs = Box::new(addrs.into_iter());
             Ok(iter)
@@ -302,43 +324,51 @@ pub fn is_safe_public_url(url: &Url) -> bool {
     }
 }
 
-/// Async DNS-rebinding SSRF guard: checks URL syntax/host first, then resolves DNS
-/// and ensures EVERY returned IP address is a public routable address.
+/// Async DNS-rebinding SSRF guard using OS DNS.
 pub async fn verify_public_url_dns(url: &Url) -> bool {
+    verify_public_url_dns_with(url, None).await
+}
+
+/// Async DNS-rebinding SSRF guard: uses encrypted `DohResolver` when provided (with OS fallback)
+/// and ensures EVERY returned IP address is a public routable address.
+pub async fn verify_public_url_dns_with(url: &Url, doh: Option<&DohResolver>) -> bool {
     if !is_safe_public_url(url) {
         return false;
     }
     let Some(host) = url.host_str() else {
         return false;
     };
-    let port = url.port_or_known_default().unwrap_or(443);
 
     // If host is already an IP literal, `is_safe_public_url` already validated it.
     if host.parse::<IpAddr>().is_ok() {
         return true;
     }
 
-    let Ok(Ok(addrs)) = tokio::time::timeout(
-        Duration::from_millis(800),
-        tokio::net::lookup_host((host, port)),
-    )
-    .await
-    else {
-        return false;
+    let ips: Vec<IpAddr> = if let Some(resolver) = doh {
+        match resolver.resolve_ips(host).await {
+            Ok(ips) => ips,
+            Err(_) => return false,
+        }
+    } else {
+        let port = url.port_or_known_default().unwrap_or(443);
+        let Ok(Ok(addrs)) = tokio::time::timeout(
+            Duration::from_millis(800),
+            tokio::net::lookup_host((host, port)),
+        )
+        .await
+        else {
+            return false;
+        };
+        addrs.map(|a| a.ip()).collect()
     };
 
-    let mut found_any = false;
-    for addr in addrs {
-        found_any = true;
-        let ok = match addr.ip() {
-            IpAddr::V4(v4) => is_public_ipv4(v4),
-            IpAddr::V6(v6) => is_public_ipv6(v6),
-        };
-        if !ok {
-            return false;
-        }
+    if ips.is_empty() {
+        return false;
     }
-    found_any
+    ips.into_iter().all(|ip| match ip {
+        IpAddr::V4(v4) => is_public_ipv4(v4),
+        IpAddr::V6(v6) => is_public_ipv6(v6),
+    })
 }
 
 #[inline]

@@ -13,13 +13,14 @@ use crate::engines::{SearchEngine, default_engines};
 use crate::enrich::enrich_hits;
 use crate::error::{Result, SearchError};
 use crate::health::{EngineHealthSnapshot, HealthTracker};
-use crate::privacy::{build_search_client, sanitize_query};
+use crate::privacy::{DohResolver, build_search_client, sanitize_query};
 use crate::ranker::fuse_results;
 use crate::types::{EngineOutcome, EngineRunStatus, SearchHit, SearchQuery, SearchResponse};
 
 pub struct Metasearch {
     config: EngineConfig,
     search_client: reqwest::Client,
+    doh_resolver: Option<Arc<DohResolver>>,
     fetcher: Arc<AdaptiveFetcher>,
     engines: Vec<Arc<dyn SearchEngine>>,
     response_cache: Arc<ResponseCache>,
@@ -58,7 +59,7 @@ impl Metasearch {
         config: EngineConfig,
         engines: Vec<Arc<dyn SearchEngine>>,
     ) -> Result<Self> {
-        let search_client = build_search_client(&config)?;
+        let (search_client, doh_resolver) = build_search_client(&config)?;
         let http_cfg = HttpConfig {
             user_agent: config.user_agent.clone(),
             headers: Vec::new(),
@@ -90,6 +91,7 @@ impl Metasearch {
         Ok(Self {
             config,
             search_client,
+            doh_resolver,
             fetcher,
             engines,
             response_cache,
@@ -127,6 +129,10 @@ impl Metasearch {
 
     pub fn search_client(&self) -> &reqwest::Client {
         &self.search_client
+    }
+
+    pub fn doh_resolver(&self) -> Option<&Arc<DohResolver>> {
+        self.doh_resolver.as_ref()
     }
 
     pub fn engine_ids(&self) -> Vec<&'static str> {
@@ -364,6 +370,7 @@ impl Metasearch {
                 query.fetch_top,
                 self.config.enrich_timeout,
                 self.config.enforce_ssrf,
+                self.doh_resolver.clone(),
             )
             .await;
         }

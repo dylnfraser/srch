@@ -8,7 +8,7 @@ use crwlr::types::{ExtractOptions, FetchMode};
 use tokio::task::JoinSet;
 use url::Url;
 
-use crate::privacy::verify_public_url_dns;
+use crate::privacy::{DohResolver, verify_public_url_dns_with};
 use crate::types::FusedHit;
 
 /// Concurrently fetch and extract clean Markdown for the top `count` fused hits
@@ -19,6 +19,7 @@ pub async fn enrich_hits(
     count: usize,
     per_url_timeout: Duration,
     enforce_ssrf: bool,
+    doh: Option<Arc<DohResolver>>,
 ) {
     let target_count = count.min(hits.len());
     if target_count == 0 {
@@ -32,8 +33,9 @@ pub async fn enrich_hits(
             continue;
         };
         let fetcher = Arc::clone(fetcher);
+        let doh = doh.clone();
         tasks.spawn(async move {
-            if enforce_ssrf && !verify_public_url_dns(&url).await {
+            if enforce_ssrf && !verify_public_url_dns_with(&url, doh.as_deref()).await {
                 return (idx, None);
             }
             let md = fetch_single_markdown(&fetcher, &url, per_url_timeout).await;

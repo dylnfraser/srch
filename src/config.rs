@@ -87,7 +87,7 @@ impl Default for EngineConfig {
             proxy: std::env::var("SRCH_PROXY")
                 .ok()
                 .filter(|s| !s.trim().is_empty()),
-            doh: false,
+            doh: true,
             connect_timeout: Duration::from_millis(600),
             enrich_timeout: Duration::from_secs(4),
             enforce_ssrf: true,

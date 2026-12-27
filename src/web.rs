@@ -24,7 +24,7 @@ use url::Url;
 use crate::enrich::fetch_single_markdown;
 use crate::md_html::render_markdown_to_safe_html;
 use crate::orchestrator::Metasearch;
-use crate::privacy::verify_public_url_dns;
+use crate::privacy::verify_public_url_dns_with;
 use crate::types::{Category, EngineRunStatus, SearchQuery, SearchResponse, TimeRange};
 
 const GEIST_WOFF2: &[u8] = include_bytes!("../assets/fonts/Geist-Variable.woff2");
@@ -142,6 +142,13 @@ impl ResultStore {
             .filter(|v| v.expires_at > now)
             .map(|v| v.html.clone())
     }
+
+    fn prune_expired(&self) {
+        if let Ok(mut map) = self.entries.write() {
+            let now = Instant::now();
+            map.retain(|_, v| v.expires_at > now);
+        }
+    }
 }
 
 struct CachedImage {
@@ -208,6 +215,15 @@ impl ImageCache {
             self.total_bytes.fetch_add(size, Ordering::Relaxed);
         }
     }
+
+    fn prune_expired(&self) {
+        if let Ok(mut map) = self.entries.write() {
+            let now = Instant::now();
+            map.retain(|_, v| v.expires_at > now);
+            let remaining: u64 = map.values().map(|v| v.bytes.len() as u64).sum();
+            self.total_bytes.store(remaining, Ordering::Relaxed);
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -256,10 +272,37 @@ fn default_limit() -> usize {
 }
 
 pub fn build_router(state: AppState) -> Router {
+    let results = Arc::new(ResultStore::new());
+    let images = Arc::new(ImageCache::new());
+
+    // Periodic 60s background RAM sweeper: actively wipes expired search pages
+    // and cached thumbnails even when the server sits idle.
+    let weak_results = Arc::downgrade(&results);
+    let weak_images = Arc::downgrade(&images);
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(60));
+        ticker.tick().await;
+        loop {
+            ticker.tick().await;
+            let mut alive = false;
+            if let Some(r) = weak_results.upgrade() {
+                r.prune_expired();
+                alive = true;
+            }
+            if let Some(i) = weak_images.upgrade() {
+                i.prune_expired();
+                alive = true;
+            }
+            if !alive {
+                break;
+            }
+        }
+    });
+
     let router_state = RouterState {
         app: state.clone(),
-        results: Arc::new(ResultStore::new()),
-        images: Arc::new(ImageCache::new()),
+        results,
+        images,
     };
     Router::new()
         .route("/", get(index_handler))
@@ -506,7 +549,7 @@ async fn fetch_markdown_handler(
         );
     };
 
-    if !verify_public_url_dns(&url).await {
+    if !verify_public_url_dns_with(&url, state.app.metasearch.doh_resolver().map(Arc::as_ref)).await {
         return (
             StatusCode::BAD_REQUEST,
             Html(render_simple_error(
@@ -598,7 +641,7 @@ async fn image_proxy_handler(
         )
             .into_response();
     }
-    if !verify_public_url_dns(&url).await {
+    if !verify_public_url_dns_with(&url, state.app.metasearch.doh_resolver().map(Arc::as_ref)).await {
         return (StatusCode::BAD_REQUEST, "Blocked URL").into_response();
     }
 

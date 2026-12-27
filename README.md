@@ -123,7 +123,7 @@ ddg = 1.20
 | Flag / Env Var | Default | Description |
 | --- | --- | --- |
 | `--proxy` / `SRCH_PROXY` | *(none)* | Outbound HTTP or SOCKS5 proxy (e.g. `socks5h://127.0.0.1:9050` for Tor) |
-| `--doh` | `false` | Use encrypted DNS-over-HTTPS (1.1.1.1) for upstream requests |
+| `--no-doh` | `false` | Disable encrypted DNS-over-HTTPS (enabled by default with OS DNS fallback) |
 | `SRCH_CONFIG` | `~/.config/srch/config.toml` | Path to optional TOML config file |
 | `-t, --timeout-ms` | `1400` | Hard per-engine timeout in milliseconds |
 | `--stream` | `false` | Stream deduplicated hits as NDJSON as each engine responds |

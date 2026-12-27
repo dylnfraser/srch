@@ -18,7 +18,7 @@ use url::Url;
 
 use crate::enrich::fetch_single_markdown;
 use crate::orchestrator::Metasearch;
-use crate::privacy::verify_public_url_dns;
+use crate::privacy::verify_public_url_dns_with;
 use crate::types::{Category, SearchQuery, SearchResponse, TimeRange};
 
 const CATEGORIES: &[Category] = &[
@@ -192,7 +192,7 @@ async fn run_event_loop(
                         app.status = format!("Fetching Markdown via crwlr: {} ...", hit.url);
                         terminal.draw(|f| draw_ui(f, app))?;
                         if let Ok(url) = Url::parse(&hit.url)
-                            && verify_public_url_dns(&url).await
+                            && verify_public_url_dns_with(&url, ms.doh_resolver().map(Arc::as_ref)).await
                         {
                             match fetch_single_markdown(ms.fetcher(), &url, enrich_timeout).await {
                                 Some(md) => {
