@@ -1,0 +1,230 @@
+use std::cmp::Ordering;
+use std::sync::Arc;
+
+use foldhash::{HashMap, HashMapExt};
+
+use crate::canon::canonicalize_url;
+use crate::types::{FusedHit, SearchHit};
+
+const RRF_K: f64 = 60.0;
+
+struct Candidate {
+    title: String,
+    url: String,
+    canonical_url: String,
+    host: String,
+    snippet: String,
+    score: f64,
+    engines: Vec<String>,
+    best_rank: usize,
+    published: Option<String>,
+}
+
+/// Deduplicate hits across engines by canonical URL and rank via weighted
+/// Reciprocal Rank Fusion (RRF) with lightweight lexical & consensus bonuses.
+pub fn fuse_results(
+    query: &str,
+    batches: &[(f64, Arc<Vec<SearchHit>>)],
+    limit: usize,
+) -> Vec<FusedHit> {
+    let estimated: usize = batches.iter().map(|(_, h)| h.len()).sum();
+    let mut merged: HashMap<String, Candidate> = HashMap::with_capacity(estimated);
+
+    for (weight, hits) in batches {
+        let w = weight.max(0.05);
+        for hit in hits.iter() {
+            let Some(canon) = canonicalize_url(&hit.url) else {
+                continue;
+            };
+            let rank = hit.rank.max(1);
+            let rrf_delta = w / (RRF_K + rank as f64);
+
+            match merged.get_mut(&canon.canonical) {
+                Some(existing) => {
+                    existing.score += rrf_delta;
+                    if rank < existing.best_rank {
+                        existing.best_rank = rank;
+                    }
+                    if !existing.engines.iter().any(|e| e == &hit.engine) {
+                        existing.engines.push(hit.engine.clone());
+                    }
+                    // Prefer HTTPS display URL over HTTP.
+                    if existing.url.starts_with("http://") && canon.display.starts_with("https://")
+                    {
+                        existing.url = canon.display;
+                    }
+                    // Prefer cleaner/more informative snippet.
+                    if hit.snippet.len() > existing.snippet.len() && existing.snippet.len() < 220 {
+                        existing.snippet = hit.snippet.clone();
+                    }
+                    if existing.title.is_empty() && !hit.title.is_empty() {
+                        existing.title = hit.title.clone();
+                    }
+                    if existing.published.is_none() && hit.published.is_some() {
+                        existing.published = hit.published.clone();
+                    }
+                }
+                None => {
+                    merged.insert(
+                        canon.canonical.clone(),
+                        Candidate {
+                            title: hit.title.clone(),
+                            url: canon.display,
+                            canonical_url: canon.canonical,
+                            host: canon.host,
+                            snippet: hit.snippet.clone(),
+                            score: rrf_delta,
+                            engines: vec![hit.engine.clone()],
+                            best_rank: rank,
+                            published: hit.published.clone(),
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    let query_terms: Vec<&str> = query
+        .split_whitespace()
+        .filter(|t| t.len() >= 2)
+        .collect();
+
+    let mut ranked: Vec<Candidate> = merged
+        .into_values()
+        .map(|mut c| {
+            // Multi-engine consensus bonus.
+            if c.engines.len() > 1 {
+                c.score += 0.004 * (c.engines.len() - 1) as f64;
+            }
+            // Zero-allocation ASCII case-insensitive lexical bonus for query terms.
+            if !query_terms.is_empty() {
+                let matched = query_terms
+                    .iter()
+                    .filter(|term| {
+                        contains_ascii_ci(&c.title, term)
+                            || contains_ascii_ci(&c.canonical_url, term)
+                    })
+                    .count();
+                c.score += 0.004 * (matched as f64 / query_terms.len() as f64);
+            }
+            // Minor HTTPS preference.
+            if c.url.starts_with("https://") {
+                c.score += 0.0002;
+            }
+            c
+        })
+        .collect();
+
+    ranked.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(Ordering::Equal)
+            .then_with(|| a.best_rank.cmp(&b.best_rank))
+            .then_with(|| a.canonical_url.cmp(&b.canonical_url))
+    });
+
+    // Enforce per-host diversity using the already-parsed `host` (zero re-parsing).
+    let mut host_counts: HashMap<String, usize> = HashMap::with_capacity(limit);
+    let mut selected = Vec::with_capacity(limit.min(ranked.len()));
+    let mut deferred = Vec::new();
+
+    for c in ranked {
+        let cap = if c.host.ends_with("wikipedia.org") {
+            1
+        } else {
+            2
+        };
+        let count = host_counts.entry(c.host).or_insert(0);
+        let hit = FusedHit {
+            title: if c.title.is_empty() {
+                c.url.clone()
+            } else {
+                c.title
+            },
+            url: c.url,
+            canonical_url: c.canonical_url,
+            snippet: c.snippet,
+            score: c.score,
+            engines: c.engines,
+            best_rank: c.best_rank,
+            published: c.published,
+            markdown: None,
+        };
+
+        if *count < cap && selected.len() < limit {
+            *count += 1;
+            selected.push(hit);
+        } else {
+            deferred.push(hit);
+        }
+    }
+
+    for hit in deferred {
+        if selected.len() >= limit {
+            break;
+        }
+        selected.push(hit);
+    }
+
+    selected
+}
+
+#[inline]
+fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
+    let hb = haystack.as_bytes();
+    let nb = needle.as_bytes();
+    if nb.is_empty() {
+        return true;
+    }
+    if nb.len() > hb.len() {
+        return false;
+    }
+    hb.windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hit(engine: &str, rank: usize, title: &str, url: &str, snippet: &str) -> SearchHit {
+        SearchHit {
+            title: title.to_string(),
+            url: url.to_string(),
+            snippet: snippet.to_string(),
+            engine: engine.to_string(),
+            rank,
+            published: None,
+        }
+    }
+
+    #[test]
+    fn deduplicates_and_boosts_multi_engine_consensus() {
+        let batch_a = Arc::new(vec![
+            hit("ddg", 1, "Only A", "https://only-a.example/page", "A"),
+            hit(
+                "ddg",
+                2,
+                "Rust Lang",
+                "http://www.rust-lang.org/?utm_source=ddg",
+                "Systems language",
+            ),
+        ]);
+        let batch_b = Arc::new(vec![
+            hit("mojeek", 1, "Only B", "https://only-b.example/page", "B"),
+            hit(
+                "mojeek",
+                2,
+                "Rust Programming Language",
+                "https://rust-lang.org/",
+                "A language empowering everyone to build reliable and efficient software.",
+            ),
+        ]);
+
+        let fused = fuse_results("rust", &[(1.0, batch_a), (1.0, batch_b)], 10);
+        assert_eq!(fused.len(), 3);
+        assert_eq!(fused[0].canonical_url, "https://rust-lang.org/");
+        assert_eq!(fused[0].engines.len(), 2);
+        assert_eq!(fused[0].url, "https://rust-lang.org/");
+        assert!(fused[0].snippet.contains("reliable and efficient"));
+    }
+}
