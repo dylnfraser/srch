@@ -5,6 +5,7 @@ pub mod engines;
 pub mod enrich;
 pub mod error;
 pub mod health;
+pub mod instant;
 pub mod md_html;
 pub mod orchestrator;
 pub mod privacy;

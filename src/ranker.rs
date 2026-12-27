@@ -18,14 +18,17 @@ struct Candidate {
     engines: Vec<String>,
     best_rank: usize,
     published: Option<String>,
+    thumbnail_url: Option<String>,
 }
 
 /// Deduplicate hits across engines by canonical URL and rank via weighted
-/// Reciprocal Rank Fusion (RRF) with lightweight lexical & consensus bonuses.
+/// Reciprocal Rank Fusion (RRF) with domain block/boost rules, lexical & freshness bonuses.
 pub fn fuse_results(
     query: &str,
     batches: &[(f64, Arc<Vec<SearchHit>>)],
     limit: usize,
+    block_domains: &[String],
+    boost_domains: &[String],
 ) -> Vec<FusedHit> {
     let estimated: usize = batches.iter().map(|(_, h)| h.len()).sum();
     let mut merged: HashMap<String, Candidate> = HashMap::with_capacity(estimated);
@@ -36,6 +39,9 @@ pub fn fuse_results(
             let Some(canon) = canonicalize_url(&hit.url) else {
                 continue;
             };
+            if matches_domain_list(&canon.host, block_domains) {
+                continue;
+            }
             let rank = hit.rank.max(1);
             let rrf_delta = w / (RRF_K + rank as f64);
 
@@ -63,6 +69,9 @@ pub fn fuse_results(
                     if existing.published.is_none() && hit.published.is_some() {
                         existing.published = hit.published.clone();
                     }
+                    if existing.thumbnail_url.is_none() && hit.thumbnail_url.is_some() {
+                        existing.thumbnail_url = hit.thumbnail_url.clone();
+                    }
                 }
                 None => {
                     merged.insert(
@@ -77,6 +86,7 @@ pub fn fuse_results(
                             engines: vec![hit.engine.clone()],
                             best_rank: rank,
                             published: hit.published.clone(),
+                            thumbnail_url: hit.thumbnail_url.clone(),
                         },
                     );
                 }
@@ -119,6 +129,10 @@ pub fn fuse_results(
                     c.score *= 0.55 + 0.45 * coverage;
                 }
                 c.score += 0.004 * (title_url_matched as f64 / query_terms.len() as f64);
+            }
+            // User-configured domain boostlist.
+            if matches_domain_list(&c.host, boost_domains) {
+                c.score *= 1.35;
             }
             // Subtle freshness boost for recently published results (minutes/hours/few days old).
             if is_fresh_snippet(&c.snippet) {
@@ -165,6 +179,7 @@ pub fn fuse_results(
             engines: c.engines,
             best_rank: c.best_rank,
             published: c.published,
+            thumbnail_url: c.thumbnail_url,
             markdown: None,
         };
 
@@ -184,6 +199,17 @@ pub fn fuse_results(
     }
 
     selected
+}
+
+#[inline]
+fn matches_domain_list(host: &str, domains: &[String]) -> bool {
+    domains.iter().any(|d| {
+        let d = d.trim_start_matches('.');
+        host.eq_ignore_ascii_case(d)
+            || (host.len() > d.len()
+                && host.as_bytes()[host.len() - d.len() - 1] == b'.'
+                && host[host.len() - d.len()..].eq_ignore_ascii_case(d))
+    })
 }
 
 #[inline]
@@ -229,6 +255,7 @@ mod tests {
             engine: engine.to_string(),
             rank,
             published: None,
+            thumbnail_url: None,
         }
     }
 
@@ -255,11 +282,29 @@ mod tests {
             ),
         ]);
 
-        let fused = fuse_results("rust", &[(1.0, batch_a), (1.0, batch_b)], 10);
+        let fused = fuse_results("rust", &[(1.0, batch_a), (1.0, batch_b)], 10, &[], &[]);
         assert_eq!(fused.len(), 3);
         assert_eq!(fused[0].canonical_url, "https://rust-lang.org/");
         assert_eq!(fused[0].engines.len(), 2);
         assert_eq!(fused[0].url, "https://rust-lang.org/");
         assert!(fused[0].snippet.contains("reliable and efficient"));
+    }
+
+    #[test]
+    fn applies_block_and_boost_domain_rules() {
+        let batch = Arc::new(vec![
+            hit("bing", 1, "Spam", "https://www.quora.com/q", "quora"),
+            hit("bing", 2, "Normal", "https://example.com/a", "example"),
+            hit("bing", 3, "Docs", "https://doc.rust-lang.org/std", "rust std"),
+        ]);
+        let fused = fuse_results(
+            "rust",
+            &[(1.0, batch)],
+            10,
+            &["quora.com".to_string()],
+            &["rust-lang.org".to_string()],
+        );
+        assert_eq!(fused.len(), 2);
+        assert_eq!(fused[0].canonical_url, "https://doc.rust-lang.org/std");
     }
 }

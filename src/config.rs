@@ -41,6 +41,10 @@ pub struct EngineConfig {
     pub disabled_engines: Vec<String>,
     /// Per-engine weight overrides from `[weights]` section of config file.
     pub engine_weights: HashMap<String, f64>,
+    /// Domains to exclude completely from fused results (suffix-matched, e.g. `quora.com`).
+    pub block_domains: Vec<String>,
+    /// Domains to boost in ranking (suffix-matched, e.g. `docs.rs`).
+    pub boost_domains: Vec<String>,
     /// Per-IP rate limit (requests per minute) for `srch serve` (0 = unlimited).
     pub rate_limit_per_min: u32,
 }
@@ -68,6 +72,8 @@ impl Default for EngineConfig {
             disk_cache_dir: None,
             disabled_engines: Vec::new(),
             engine_weights: HashMap::new(),
+            block_domains: Vec::new(),
+            boost_domains: Vec::new(),
             rate_limit_per_min: 60,
         }
     }
@@ -160,6 +166,12 @@ impl EngineConfig {
                 }
                 "disabled_engines" => {
                     self.disabled_engines = parse_string_array(val);
+                }
+                "block_domains" => {
+                    self.block_domains = parse_string_array(val);
+                }
+                "boost_domains" => {
+                    self.boost_domains = parse_string_array(val);
                 }
                 _ => {}
             }

@@ -8,18 +8,20 @@ use serde::{Deserialize, Serialize};
 pub enum Category {
     #[default]
     General,
+    News,
+    Images,
     Tech,
     Reference,
-    News,
 }
 
 impl fmt::Display for Category {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Category::General => write!(f, "general"),
+            Category::News => write!(f, "news"),
+            Category::Images => write!(f, "images"),
             Category::Tech => write!(f, "tech"),
             Category::Reference => write!(f, "reference"),
-            Category::News => write!(f, "news"),
         }
     }
 }
@@ -89,6 +91,8 @@ pub struct SearchHit {
     pub rank: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub published: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -102,8 +106,17 @@ pub struct FusedHit {
     pub best_rank: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub published: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub markdown: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstantAnswer {
+    pub kind: String,
+    pub title: String,
+    pub value: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -131,6 +144,8 @@ pub struct SearchResponse {
     pub category: Category,
     pub elapsed_ms: u64,
     pub early_cutoff: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instant_answer: Option<InstantAnswer>,
     pub hits: Vec<FusedHit>,
     pub engines: Vec<EngineOutcome>,
 }
