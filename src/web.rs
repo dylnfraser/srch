@@ -489,72 +489,94 @@ fn build_query(params: &SearchParams) -> SearchQuery {
 }
 
 /// Lightweight inline stylesheet inspired by Kagi, semicentric.co, and dyln.fr,
-/// using self-hosted Geist + Geist Pixel WOFF2 fonts (zero JS, zero external requests).
+/// using self-hosted Geist + Geist Pixel WOFF2 fonts in neutral dark gray / white.
 const STYLE_SHEET: &str = "<style>\
 @font-face{font-family:'Geist';src:url('/fonts/geist.woff2') format('woff2');font-weight:100 900;font-display:swap}\
 @font-face{font-family:'Geist Pixel';src:url('/fonts/geist-pixel.woff2') format('woff2');font-weight:400;font-display:swap}\
-:root{color-scheme:light dark;--bg:#fffdfc;--surf:#f6f4f2;--fg:#0c0d10;--mut:#5c5957;--rule:rgba(29,43,74,.14);--acc:#35619f;--acc-bg:rgba(53,97,159,.08)}\
-@media(prefers-color-scheme:dark){:root{--bg:#0b0d12;--surf:#12151d;--fg:#f2f4f8;--mut:#8e97a8;--rule:rgba(207,218,240,.15);--acc:#9cc4f7;--acc-bg:rgba(156,196,247,.1)}}\
+:root{color-scheme:light dark;--bg:#fff;--surf:#f5f5f5;--fg:#111;--mut:#666;--rule:#e5e5e5;--acc:#111;--acc-bg:rgba(0,0,0,.06)}\
+@media(prefers-color-scheme:dark){:root{--bg:#111;--surf:#1a1a1a;--fg:#f5f5f5;--mut:#999;--rule:#2a2a2a;--acc:#fff;--acc-bg:rgba(255,255,255,.08)}}\
 *{box-sizing:border-box}\
+html,body{overflow-x:hidden}\
 body{margin:0;background:var(--bg);color:var(--fg);font:14.5px/1.6 'Geist',system-ui,-apple-system,sans-serif;letter-spacing:-.011em;-webkit-font-smoothing:antialiased}\
-a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}\
+a{color:var(--fg);text-decoration:none}a:hover{text-decoration:underline}\
 .px{font-family:'Geist Pixel',ui-monospace,monospace;letter-spacing:.02em}\
-.brand{font-family:'Geist Pixel',ui-monospace,monospace;font-size:1.3rem;color:var(--fg);letter-spacing:.04em}\
-.brand:hover{text-decoration:none;color:var(--acc)}\
-.wrap{max-width:48rem;margin:0 auto;padding:0 1.25rem}\
-.home{min-height:82vh;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;gap:1.1rem;padding:2rem 1.25rem}\
+.brand{font-family:'Geist Pixel',ui-monospace,monospace;font-size:1.3rem;color:var(--fg);letter-spacing:.04em;flex-shrink:0}\
+.brand:hover{text-decoration:none;opacity:.75}\
+.wrap{max-width:48rem;margin:0 auto;padding:0 1.15rem}\
+.home{min-height:82vh;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;gap:1rem;padding:2rem 1.15rem}\
 .home .brand{font-size:2.35rem}\
-.home .sub{color:var(--mut);font-size:.82rem;margin:-.5rem 0 .25rem}\
-.home form.search{width:100%;max-width:36rem}\
+.home .sub{color:var(--mut);font-size:.82rem;margin:-.45rem 0 .2rem}\
+.home form.search{width:100%;max-width:36rem;justify-content:center}\
+.home .meta{text-wrap:balance;max-width:34rem}\
 .top{border-bottom:1px solid var(--rule);padding:.85rem 0 0;background:var(--bg)}\
-.top-row{display:flex;align-items:center;gap:.85rem;flex-wrap:wrap}\
-form.search{display:flex;flex:1;gap:.4rem;align-items:center;flex-wrap:wrap}\
-.qbox{display:flex;flex:1 1 18rem;border:1px solid var(--rule);border-radius:6px;background:var(--surf);overflow:hidden}\
+.top-row{display:flex;align-items:center;gap:.8rem;flex-wrap:wrap}\
+form.search{display:flex;flex:1;gap:.45rem;align-items:center;flex-wrap:wrap;min-width:0}\
+.qbox{display:flex;flex:1 1 16rem;min-width:0;border:1px solid var(--rule);border-radius:6px;background:var(--surf);overflow:hidden}\
 .qbox:focus-within{border-color:var(--acc);box-shadow:0 0 0 2px var(--acc-bg)}\
-input[type=search]{flex:1;border:0;background:transparent;color:var(--fg);font:inherit;padding:.5rem .75rem;outline:none;min-width:10rem}\
-.qbox button{border:0;border-left:1px solid var(--rule);background:transparent;color:var(--fg);padding:.5rem .85rem;cursor:pointer;font-size:.82rem}\
-.qbox button:hover{background:var(--acc-bg);color:var(--acc)}\
-select,input[type=number]{font:inherit;font-size:.82rem;padding:.42rem .5rem;border:1px solid var(--rule);border-radius:5px;background:var(--surf);color:var(--fg)}\
+input[type=search]{flex:1;min-width:0;border:0;background:transparent;color:var(--fg);font:inherit;padding:.5rem .75rem;outline:none}\
+.qbox button{border:0;border-left:1px solid var(--rule);background:transparent;color:var(--fg);padding:.5rem .85rem;cursor:pointer;font-size:.82rem;flex-shrink:0}\
+.qbox button:hover{background:var(--acc-bg)}\
+.controls{display:flex;gap:.4rem;align-items:center;flex-shrink:0}\
+select,input[type=number]{font:inherit;font-size:.82rem;padding:.44rem .5rem;border:1px solid var(--rule);border-radius:5px;background:var(--surf);color:var(--fg)}\
 input[type=number]{width:3.2rem}\
-.tabs{display:flex;gap:.2rem;margin-top:.7rem;overflow-x:auto}\
-.tabs form{margin:0}\
-.tabs button{border:0;border-bottom:2px solid transparent;background:transparent;color:var(--mut);padding:.45rem .65rem;cursor:pointer;font-size:.78rem}\
+.tabs{display:flex;gap:.15rem;margin-top:.65rem;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}\
+.tabs::-webkit-scrollbar{display:none}\
+.tabs form{margin:0;flex-shrink:0}\
+.tabs button{border:0;border-bottom:2px solid transparent;background:transparent;color:var(--mut);padding:.45rem .65rem;cursor:pointer;font-size:.78rem;white-space:nowrap}\
 .tabs button:hover{color:var(--fg)}\
 .tabs button.active{color:var(--fg);border-bottom-color:var(--acc)}\
 main{padding:1.1rem 0 2rem}\
-.meta{color:var(--mut);font-size:.78rem;margin:0 0 .85rem;line-height:1.5}\
-.instant{background:var(--surf);border:1px solid var(--rule);border-left:2px solid var(--acc);border-radius:6px;padding:.75rem 1rem;margin:0 0 1.15rem}\
+.meta{color:var(--mut);font-size:.78rem;margin:0 0 .85rem;line-height:1.5;overflow-wrap:anywhere}\
+.instant{background:var(--surf);border:1px solid var(--rule);border-left:2px solid var(--acc);border-radius:6px;padding:.75rem 1rem;margin:0 0 1.15rem;overflow-wrap:anywhere}\
 .instant .px{font-size:.72rem;color:var(--mut);text-transform:uppercase}\
 .instant strong{display:block;font-size:1.18rem;font-weight:600;margin-top:.2rem}\
-ul.results{list-style:none;padding:0;margin:0;display:flex;flex-direction:column;gap:1.2rem}\
-.hit-host{font-size:.78rem;color:var(--mut);display:flex;flex-wrap:wrap;gap:.4rem;align-items:center;margin-bottom:.12rem;word-break:break-all}\
-.hit h3{margin:0 0 .2rem;font-size:1.04rem;font-weight:550;line-height:1.35}\
-.hit p{margin:0;color:var(--mut);font-size:.9rem;line-height:1.55}\
-.tag{font-size:.7rem;padding:.05rem .35rem;border:1px solid var(--rule);border-radius:3px;color:var(--mut)}\
-.pill{font-size:.74rem;padding:.15rem .45rem;border:1px solid var(--rule);border-radius:4px;color:var(--mut)}\
-.pill:hover{border-color:var(--acc);color:var(--acc);text-decoration:none}\
-.images{display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:.8rem;margin:.5rem 0 1rem}\
-.img-card{border:1px solid var(--rule);border-radius:6px;padding:.4rem;background:var(--surf);display:flex;flex-direction:column;gap:.35rem;color:var(--fg)}\
+ul.results{list-style:none;padding:0;margin:0;display:flex;flex-direction:column;gap:1.25rem}\
+.hit{min-width:0}\
+.hit-host{font-size:.78rem;color:var(--mut);display:flex;flex-wrap:wrap;gap:.35rem .45rem;align-items:center;margin-bottom:.18rem;min-width:0}\
+.hit-url{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1 1 12rem}\
+.hit-badges{display:inline-flex;flex-wrap:wrap;gap:.3rem;align-items:center;flex-shrink:0}\
+.hit h3{margin:0 0 .22rem;font-size:1.03rem;font-weight:550;line-height:1.35;overflow-wrap:anywhere}\
+.hit h3 a{text-decoration:underline;text-decoration-color:var(--rule);text-underline-offset:3px}\
+.hit h3 a:hover{text-decoration-color:var(--fg)}\
+.hit p{margin:0;color:var(--mut);font-size:.9rem;line-height:1.55;overflow-wrap:anywhere}\
+.tag{font-size:.69rem;padding:.05rem .35rem;border:1px solid var(--rule);border-radius:3px;color:var(--mut)}\
+.pill{font-size:.73rem;padding:.12rem .45rem;border:1px solid var(--rule);border-radius:4px;color:var(--mut)}\
+.pill:hover{border-color:var(--acc);color:var(--fg);text-decoration:none}\
+.images{display:grid;grid-template-columns:repeat(auto-fill,minmax(145px,1fr));gap:.75rem;margin:.5rem 0 1rem}\
+.img-card{border:1px solid var(--rule);border-radius:6px;padding:.4rem;background:var(--surf);display:flex;flex-direction:column;gap:.35rem;color:var(--fg);min-width:0}\
 .img-card:hover{border-color:var(--acc);text-decoration:none}\
-.img-card img{width:100%;height:140px;object-fit:cover;border-radius:4px;background:var(--bg)}\
+.img-card img{width:100%;height:135px;object-fit:cover;border-radius:4px;background:var(--bg)}\
 .img-card span{font-size:.78rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\
 details{margin-top:.55rem;border:1px solid var(--rule);border-radius:5px;padding:.45rem .7rem;background:var(--surf)}\
 summary{cursor:pointer;font-size:.8rem;color:var(--mut)}\
 .pager{display:flex;gap:.5rem;align-items:center;margin:1.75rem 0 0;padding-top:1rem;border-top:1px solid var(--rule)}\
 .pager form{margin:0}.pager button{border:1px solid var(--rule);border-radius:5px;background:var(--surf);color:var(--fg);padding:.35rem .7rem;cursor:pointer;font-size:.8rem}\
-.pager button:hover{border-color:var(--acc);color:var(--acc)}\
+.pager button:hover{border-color:var(--acc)}\
 .foot{border-top:1px solid var(--rule);padding:1rem 0 1.5rem;margin-top:1.5rem;color:var(--mut);font-size:.76rem;display:flex;justify-content:space-between;flex-wrap:wrap;gap:.5rem}\
 .reader{max-width:44rem;padding-top:1.25rem;padding-bottom:3rem}\
-.rhead{display:flex;justify-content:space-between;align-items:center;padding-bottom:.75rem;border-bottom:1px solid var(--rule);margin-bottom:.75rem}\
+.rhead{display:flex;justify-content:space-between;align-items:center;gap:.75rem;padding-bottom:.75rem;border-bottom:1px solid var(--rule);margin-bottom:.75rem}\
 .url{font-size:.78rem;color:var(--mut);word-break:break-all;margin:0 0 1rem}\
+.prose{overflow-wrap:anywhere}\
 .prose h1,.prose h2,.prose h3{margin:1.35rem 0 .45rem;font-weight:600;line-height:1.3}\
-.prose h1{font-size:1.45rem}.prose h2{font-size:1.18rem}.prose h3{font-size:1.02rem}\
+.prose h1{font-size:1.4rem}.prose h2{font-size:1.15rem}.prose h3{font-size:1.02rem}\
 .prose p,.prose ul,.prose ol,.prose blockquote{margin:.65rem 0}\
+.prose a{text-decoration:underline;text-decoration-color:var(--rule);text-underline-offset:3px}\
+.prose a:hover{text-decoration-color:var(--fg)}\
 .prose blockquote{border-left:2px solid var(--rule);padding-left:.85rem;color:var(--mut)}\
 .prose pre{overflow-x:auto;padding:.75rem .9rem;background:var(--surf);border:1px solid var(--rule);border-radius:6px}\
 .prose code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.88em}\
-.prose table{border-collapse:collapse;width:100%;margin:.85rem 0;font-size:.88rem}\
+.prose table{border-collapse:collapse;width:100%;margin:.85rem 0;font-size:.86rem;display:block;overflow-x:auto}\
 .prose th,.prose td{border:1px solid var(--rule);padding:.4rem .55rem;text-align:left}\
+@media(max-width:600px){\
+.top-row{flex-direction:column;align-items:stretch;gap:.55rem}\
+.qbox{flex:1 1 100%}\
+.controls{width:100%}.controls select{flex:1}\
+.home form.search{flex-direction:column;align-items:stretch}\
+.home form.search select{width:100%}\
+.hit-host{flex-direction:column;align-items:flex-start;gap:.25rem}\
+.hit-url{flex:none;width:100%}\
+.foot{flex-direction:column;align-items:flex-start}\
+}\
 </style>";
 
 fn render_page(
@@ -622,7 +644,7 @@ fn render_page(
     out.push_str(
         "\" placeholder=\"Search...\" autofocus>\
         <button class=\"px\" type=\"submit\">go</button></div>\
-        <select name=\"time\" aria-label=\"Time range\">",
+        <div class=\"controls\"><select name=\"time\" aria-label=\"Time range\">",
     );
     for (t, label) in [
         (TimeRange::Any, "any time"),
@@ -638,7 +660,7 @@ fn render_page(
         out,
         "</select>\
         <input type=\"number\" name=\"fetch\" min=\"0\" max=\"5\" value=\"{fetch_top}\" title=\"Extract Markdown for top N results\">\
-        </form></div><nav class=\"tabs\">"
+        </div></form></div><nav class=\"tabs\">"
     );
 
     for &cat in ALL_CATEGORIES {
@@ -723,9 +745,9 @@ fn render_page(
         for hit in &resp.hits {
             let encoded_url: String =
                 url::form_urlencoded::byte_serialize(hit.url.as_bytes()).collect();
-            out.push_str("<li class=\"hit\"><div class=\"hit-host\"><span>");
+            out.push_str("<li class=\"hit\"><div class=\"hit-host\"><span class=\"hit-url\">");
             write_escaped(&mut out, &hit.url);
-            out.push_str("</span>");
+            out.push_str("</span><span class=\"hit-badges\">");
             for eng in &hit.engines {
                 out.push_str("<span class=\"tag px\">");
                 write_escaped(&mut out, eng);
@@ -733,7 +755,7 @@ fn render_page(
             }
             let _ = write!(
                 out,
-                "<a class=\"pill px\" href=\"/fetch?url={encoded_url}\">reader</a></div>\
+                "<a class=\"pill px\" href=\"/fetch?url={encoded_url}\">reader</a></span></div>\
                 <h3><a href=\""
             );
             write_escaped(&mut out, &hit.url);
