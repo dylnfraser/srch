@@ -18,6 +18,10 @@ impl SearchEngine for ArxivEngine {
         1.0
     }
 
+    fn is_primary(&self) -> bool {
+        false
+    }
+
     fn categories(&self) -> &'static [Category] {
         CATEGORIES
     }

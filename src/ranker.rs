@@ -96,16 +96,29 @@ pub fn fuse_results(
             if c.engines.len() > 1 {
                 c.score += 0.004 * (c.engines.len() - 1) as f64;
             }
-            // Zero-allocation ASCII case-insensitive lexical bonus for query terms.
+            // Zero-allocation ASCII case-insensitive lexical scoring across title, URL, and snippet.
             if !query_terms.is_empty() {
-                let matched = query_terms
+                let title_url_matched = query_terms
                     .iter()
                     .filter(|term| {
                         contains_ascii_ci(&c.title, term)
                             || contains_ascii_ci(&c.canonical_url, term)
                     })
                     .count();
-                c.score += 0.004 * (matched as f64 / query_terms.len() as f64);
+                let any_matched = query_terms
+                    .iter()
+                    .filter(|term| {
+                        contains_ascii_ci(&c.title, term)
+                            || contains_ascii_ci(&c.canonical_url, term)
+                            || contains_ascii_ci(&c.snippet, term)
+                    })
+                    .count();
+                let coverage = any_matched as f64 / query_terms.len() as f64;
+                // Demote noisy partial-term matches (e.g. matching only "language" for "blood language").
+                if query_terms.len() >= 2 && any_matched < query_terms.len() {
+                    c.score *= 0.55 + 0.45 * coverage;
+                }
+                c.score += 0.004 * (title_url_matched as f64 / query_terms.len() as f64);
             }
             // Minor HTTPS preference.
             if c.url.starts_with("https://") {

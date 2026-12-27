@@ -31,7 +31,11 @@ impl SearchEngine for StackOverflowEngine {
     }
 
     fn weight(&self) -> f64 {
-        1.0
+        0.95
+    }
+
+    fn is_primary(&self) -> bool {
+        false
     }
 
     fn categories(&self) -> &'static [Category] {
