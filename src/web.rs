@@ -1,16 +1,19 @@
+use std::collections::hash_map::RandomState;
 use std::fmt::Write as _;
+use std::hash::BuildHasher;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::Router;
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Form, Query, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Form, Path, Query, Request, State};
 use axum::http::header::{
     CACHE_CONTROL, CONTENT_TYPE, HeaderName, HeaderValue, REFERRER_POLICY, RETRY_AFTER,
 };
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
-use axum::response::{Html, IntoResponse, Json, Response};
+use axum::response::{Html, IntoResponse, Json, Redirect, Response};
 use axum::routing::get;
 use foldhash::{HashMap, HashMapExt};
 use serde::Deserialize;
@@ -84,11 +87,76 @@ impl IpRateLimiter {
     }
 }
 
+struct StoredSearch {
+    query: String,
+    category: Category,
+    time_range: TimeRange,
+    fetch_top: usize,
+    page: usize,
+    response: Arc<SearchResponse>,
+    expires_at: Instant,
+}
+
+/// Ephemeral in-memory PRG (Post-Redirect-Get) store keyed by opaque random tokens.
+/// Keeps queries out of URLs/history while eliminating browser `ERR_CACHE_MISS` on Back.
+struct ResultStore {
+    entries: Mutex<HashMap<String, StoredSearch>>,
+    counter: AtomicU64,
+}
+
+impl ResultStore {
+    fn new() -> Self {
+        Self {
+            entries: Mutex::new(HashMap::with_capacity(64)),
+            counter: AtomicU64::new(1),
+        }
+    }
+
+    fn insert(&self, entry: StoredSearch) -> String {
+        let seq = self.counter.fetch_add(1, Ordering::Relaxed);
+        let h1 = RandomState::new().hash_one((seq, Instant::now()));
+        let h2 = RandomState::new().hash_one((h1, seq.wrapping_mul(0x9e3779b97f4a7c15)));
+        let token = format!("{h1:016x}{h2:016x}");
+
+        if let Ok(mut map) = self.entries.lock() {
+            let now = Instant::now();
+            if map.len() >= 256 {
+                map.retain(|_, v| v.expires_at > now);
+                if map.len() >= 256 {
+                    map.clear();
+                }
+            }
+            map.insert(token.clone(), entry);
+        }
+        token
+    }
+
+    fn get(&self, token: &str) -> Option<(String, Category, TimeRange, usize, usize, Arc<SearchResponse>)> {
+        let now = Instant::now();
+        let map = self.entries.lock().ok()?;
+        let item = map.get(token).filter(|v| v.expires_at > now)?;
+        Some((
+            item.query.clone(),
+            item.category,
+            item.time_range,
+            item.fetch_top,
+            item.page,
+            Arc::clone(&item.response),
+        ))
+    }
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub metasearch: Arc<Metasearch>,
     pub enrich_timeout: Duration,
     pub rate_limiter: Option<Arc<IpRateLimiter>>,
+}
+
+#[derive(Clone)]
+struct RouterState {
+    app: AppState,
+    results: Arc<ResultStore>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -123,13 +191,17 @@ fn default_limit() -> usize {
 }
 
 pub fn build_router(state: AppState) -> Router {
-    let limiter_state = state.clone();
+    let router_state = RouterState {
+        app: state.clone(),
+        results: Arc::new(ResultStore::new()),
+    };
     Router::new()
         .route("/", get(index_handler))
         .route(
             "/search",
             get(search_get_handler).post(search_post_handler),
         )
+        .route("/s/{token}", get(stored_search_handler))
         .route("/fetch", get(fetch_markdown_handler))
         .route("/img", get(image_proxy_handler))
         .route("/fonts/geist.woff2", get(geist_font_handler))
@@ -139,11 +211,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/robots.txt", get(robots_handler))
         .layer(DefaultBodyLimit::max(4096))
         .layer(middleware::from_fn_with_state(
-            limiter_state,
+            state,
             rate_limit_middleware,
         ))
         .layer(middleware::from_fn(privacy_headers))
-        .with_state(state)
+        .with_state(router_state)
 }
 
 async fn geist_font_handler() -> impl IntoResponse {
@@ -254,20 +326,9 @@ async fn index_handler() -> Html<String> {
 }
 
 async fn search_get_handler(
-    State(state): State<AppState>,
+    State(state): State<RouterState>,
     Query(params): Query<SearchParams>,
 ) -> Html<String> {
-    execute_html_search(state, params).await
-}
-
-async fn search_post_handler(
-    State(state): State<AppState>,
-    Form(params): Form<SearchParams>,
-) -> Html<String> {
-    execute_html_search(state, params).await
-}
-
-async fn execute_html_search(state: AppState, params: SearchParams) -> Html<String> {
     let fetch_top = params.fetch.min(5);
     let page = params.page.max(1);
     if params.q.trim().is_empty() {
@@ -282,7 +343,7 @@ async fn execute_html_search(state: AppState, params: SearchParams) -> Html<Stri
     }
 
     let query = build_query(&params);
-    let response = state.metasearch.search(&query).await;
+    let response = state.app.metasearch.search(&query).await;
     Html(render_page(
         &params.q,
         params.category,
@@ -293,12 +354,58 @@ async fn execute_html_search(state: AppState, params: SearchParams) -> Html<Stri
     ))
 }
 
+/// Post-Redirect-Get handler: runs search, stores results under an ephemeral opaque token,
+/// and returns 303 See Other to `/s/<token>` so Back/Reload never trigger `ERR_CACHE_MISS`
+/// while keeping the query completely out of URLs and browser history.
+async fn search_post_handler(
+    State(state): State<RouterState>,
+    Form(params): Form<SearchParams>,
+) -> Redirect {
+    let fetch_top = params.fetch.min(5);
+    let page = params.page.max(1);
+    if params.q.trim().is_empty() {
+        return Redirect::to("/");
+    }
+
+    let query = build_query(&params);
+    let response = state.app.metasearch.search(&query).await;
+    let token = state.results.insert(StoredSearch {
+        query: params.q,
+        category: params.category,
+        time_range: params.time,
+        fetch_top,
+        page,
+        response,
+        expires_at: Instant::now() + Duration::from_secs(600),
+    });
+    Redirect::to(&format!("/s/{token}"))
+}
+
+async fn stored_search_handler(
+    State(state): State<RouterState>,
+    Path(token): Path<String>,
+) -> Response {
+    let Some((q, cat, time_range, fetch_top, page, response)) = state.results.get(&token) else {
+        return Redirect::to("/").into_response();
+    };
+    let html = render_page(&q, cat, time_range, fetch_top, Some(&response), page);
+    (
+        StatusCode::OK,
+        [(
+            CACHE_CONTROL,
+            HeaderValue::from_static("private, max-age=300"),
+        )],
+        Html(html),
+    )
+        .into_response()
+}
+
 async fn search_json_handler(
-    State(state): State<AppState>,
+    State(state): State<RouterState>,
     Query(params): Query<SearchParams>,
 ) -> impl IntoResponse {
     let query = build_query(&params);
-    let cached = state.metasearch.search_cached(&query).await;
+    let cached = state.app.metasearch.search_cached(&query).await;
     (
         [(CONTENT_TYPE, HeaderValue::from_static("application/json"))],
         cached.json_bytes(),
@@ -306,7 +413,7 @@ async fn search_json_handler(
 }
 
 async fn fetch_markdown_handler(
-    State(state): State<AppState>,
+    State(state): State<RouterState>,
     Query(params): Query<FetchParams>,
 ) -> impl IntoResponse {
     let Ok(url) = Url::parse(&params.url) else {
@@ -325,7 +432,13 @@ async fn fetch_markdown_handler(
         );
     }
 
-    match fetch_single_markdown(state.metasearch.fetcher(), &url, state.enrich_timeout).await {
+    match fetch_single_markdown(
+        state.app.metasearch.fetcher(),
+        &url,
+        state.app.enrich_timeout,
+    )
+    .await
+    {
         Some(md) => {
             let rendered_html = render_markdown_to_safe_html(&md);
             let mut body = String::with_capacity(rendered_html.len() + STYLE_SHEET.len() + 512);
@@ -380,7 +493,7 @@ fn render_simple_error(msg: &str) -> String {
 
 /// SSRF-safe image proxy so browsers never leak IP/referrer to external image hosts.
 async fn image_proxy_handler(
-    State(state): State<AppState>,
+    State(state): State<RouterState>,
     Query(params): Query<FetchParams>,
 ) -> Response {
     const MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
@@ -393,6 +506,7 @@ async fn image_proxy_handler(
     }
 
     let req = state
+        .app
         .metasearch
         .search_client()
         .get(url)
@@ -462,8 +576,8 @@ async fn image_proxy_handler(
         .into_response()
 }
 
-async fn health_handler(State(state): State<AppState>) -> impl IntoResponse {
-    Json(state.metasearch.health_snapshot())
+async fn health_handler(State(state): State<RouterState>) -> impl IntoResponse {
+    Json(state.app.metasearch.health_snapshot())
 }
 
 fn build_query(params: &SearchParams) -> SearchQuery {
