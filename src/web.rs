@@ -1121,7 +1121,7 @@ fn render_page(
     out.push_str("<div class=\"qbox\"><input type=\"search\" name=\"q\" value=\"");
     write_escaped(&mut out, query);
     out.push_str(
-        "\" placeholder=\"Search...\" autofocus>\
+        "\" placeholder=\"Search...\">\
         <button class=\"px\" type=\"submit\">go</button></div>\
         <div class=\"controls\"><span class=\"sel\"><select name=\"time\" aria-label=\"Time range\">",
     );
