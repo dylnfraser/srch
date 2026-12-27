@@ -19,6 +19,7 @@ A fast, privacy-focused, single-binary Rust metasearch engine powered by [`crwlr
 | `news` | `bing`, `ddg`, `brave`, `bing_news`, `hn` (date-sorted) |
 | `images` | `openverse`, `wikimedia_images` (proxied via `/img`) |
 | `tech` | `bing`, `ddg`, `brave`, `github`, `stackoverflow`, `hn`, `mdn`, `crates`, `npm`, `archwiki` |
+| `code` | `github`, `stackoverflow`, `mdn`, `crates`, `npm`, `docs_rs`, `pkg_go`, `rubygems` |
 | `reference` | `bing`, `ddg`, `brave`, `wikipedia`, `archwiki`, `openalex`, `arxiv`, `crossref` |
 
 ## Build
@@ -53,6 +54,12 @@ srch --proxy socks5h://127.0.0.1:9050 q "privacy search"
 
 # Fetch clean Markdown for a single URL
 srch fetch https://doc.rust-lang.org/book/
+
+# Launch interactive Terminal UI (with built-in crwlr Markdown reader)
+srch tui "rust async"
+
+# Run microbenchmarks
+cargo bench
 
 # List all configured keyless engines
 srch engines
@@ -101,6 +108,14 @@ boost_domains = ["docs.rs", "doc.rust-lang.org"]
 [weights]
 bing = 1.25
 ddg = 1.20
+
+# Optional custom user-defined engines (rss | atom | json)
+# [[engine]]
+# id = "myblog"
+# url = "https://example.com/search.rss?q={query}"
+# format = "rss"
+# category = "general"
+# weight = 1.0
 ```
 
 ### Environment Variables & Flags
