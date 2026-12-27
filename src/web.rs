@@ -542,9 +542,9 @@ main.wrap{padding-top:1.15rem;padding-bottom:2rem}\
 .instant strong{display:block;font-size:1.18rem;font-weight:600;margin-top:.2rem}\
 ul.results{list-style:none;padding:0;margin:0;display:flex;flex-direction:column;gap:1.25rem}\
 .hit{min-width:0}\
-.hit-host{font-size:.78rem;color:var(--mut);display:flex;flex-wrap:wrap;gap:.35rem .45rem;align-items:center;margin-bottom:.18rem;min-width:0}\
-.hit-url{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1 1 12rem}\
-.hit-badges{display:inline-flex;flex-wrap:wrap;gap:.3rem;align-items:center;flex-shrink:0}\
+.hit-host{font-size:.78rem;color:var(--mut);display:flex;flex-wrap:nowrap;justify-content:space-between;gap:.5rem;align-items:center;margin-bottom:.2rem;min-width:0}\
+.hit-url{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1}\
+.hit-badges{display:inline-flex;gap:.3rem;align-items:center;flex-shrink:0;margin-left:auto}\
 .hit h3{margin:0 0 .22rem;font-size:1.03rem;font-weight:550;line-height:1.35;overflow-wrap:anywhere}\
 .hit h3 a{text-decoration:underline;text-decoration-color:var(--rule);text-underline-offset:3px}\
 .hit h3 a:hover{text-decoration-color:var(--fg)}\
@@ -584,8 +584,6 @@ summary{cursor:pointer;font-size:.8rem;color:var(--mut)}\
 select,input[type=number]{font-size:16px}\
 .home form.search{flex-direction:column;align-items:stretch}\
 .home form.search select{width:100%}\
-.hit-host{flex-direction:column;align-items:flex-start;gap:.25rem}\
-.hit-url{flex:none;width:100%}\
 .foot{flex-direction:column;align-items:flex-start}\
 }\
 </style>";
