@@ -95,7 +95,7 @@ impl Default for EngineConfig {
             block_domains: Vec::new(),
             boost_domains: Vec::new(),
             custom_engines: Vec::new(),
-            rate_limit_per_min: 60,
+            rate_limit_per_min: 240,
         }
     }
 }

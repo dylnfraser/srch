@@ -55,7 +55,7 @@ impl IpRateLimiter {
             return None;
         }
         let max_per_min = rate_limit_per_min as f64;
-        let burst = (max_per_min / 3.0).clamp(10.0, 40.0);
+        let burst = (max_per_min / 2.0).clamp(30.0, 120.0);
         Some(Self {
             max_per_min,
             burst,
@@ -63,7 +63,7 @@ impl IpRateLimiter {
         })
     }
 
-    pub fn allow(&self, ip: IpAddr) -> bool {
+    pub fn allow(&self, ip: IpAddr, cost: f64) -> bool {
         let now = Instant::now();
         let Ok(mut map) = self.buckets.lock() else {
             return true;
@@ -78,8 +78,8 @@ impl IpRateLimiter {
         let elapsed_secs = now.duration_since(bucket.last_refill).as_secs_f64();
         bucket.tokens = (bucket.tokens + elapsed_secs * (self.max_per_min / 60.0)).min(self.burst);
         bucket.last_refill = now;
-        if bucket.tokens >= 1.0 {
-            bucket.tokens -= 1.0;
+        if bucket.tokens >= cost {
+            bucket.tokens -= cost;
             true
         } else {
             false
@@ -252,16 +252,25 @@ async fn rate_limit_middleware(
     next: Next,
 ) -> Response {
     if let Some(limiter) = &state.rate_limiter
-        && !req.uri().path().starts_with("/fonts/")
         && let Some(ConnectInfo(addr)) = req.extensions().get::<ConnectInfo<SocketAddr>>()
-        && !limiter.allow(addr.ip())
+        && !addr.ip().is_loopback()
     {
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            [(RETRY_AFTER, HeaderValue::from_static("2"))],
-            "Rate limit exceeded. Please retry shortly.",
-        )
-            .into_response();
+        let path = req.uri().path();
+        let cost = if path == "/search" || path == "/api/search" || path == "/fetch" {
+            1.0
+        } else if path == "/img" {
+            0.1
+        } else {
+            0.0
+        };
+        if cost > 0.0 && !limiter.allow(addr.ip(), cost) {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(RETRY_AFTER, HeaderValue::from_static("2"))],
+                "Rate limit exceeded. Please retry shortly.",
+            )
+                .into_response();
+        }
     }
     next.run(req).await
 }
