@@ -10,7 +10,8 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Form, Path, Query, Request, State};
 use axum::http::header::{
-    CACHE_CONTROL, CONTENT_TYPE, HeaderName, HeaderValue, REFERRER_POLICY, RETRY_AFTER,
+    CACHE_CONTROL, CONTENT_TYPE, HOST, HeaderMap, HeaderName, HeaderValue, REFERRER_POLICY,
+    RETRY_AFTER,
 };
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
@@ -256,6 +257,8 @@ pub struct SearchParams {
     pub fetch: usize,
     #[serde(default)]
     pub engines: Option<String>,
+    #[serde(default)]
+    pub format: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -315,7 +318,13 @@ pub fn build_router(state: AppState) -> Router {
         .route("/img", get(image_proxy_handler))
         .route("/fonts/geist.woff2", get(geist_font_handler))
         .route("/fonts/geist-pixel.woff2", get(geist_pixel_font_handler))
-        .route("/api/search", get(search_json_handler))
+        .route("/opensearch.xml", get(opensearch_handler))
+        .route(
+            "/api/search",
+            get(search_api_get_handler).post(search_api_post_handler),
+        )
+        .route("/api/engines", get(engines_api_handler))
+        .route("/api/fetch", get(fetch_api_handler))
         .route("/health", get(health_handler))
         .route("/robots.txt", get(robots_handler))
         .layer(CompressionLayer::new())
@@ -366,7 +375,11 @@ async fn rate_limit_middleware(
         && !addr.ip().is_loopback()
     {
         let path = req.uri().path();
-        let cost = if path == "/search" || path == "/api/search" || path == "/fetch" {
+        let cost = if path == "/search"
+            || path == "/api/search"
+            || path == "/fetch"
+            || path == "/api/fetch"
+        {
             1.0
         } else if path == "/img" {
             0.1
@@ -526,16 +539,211 @@ async fn stored_search_handler(
         .into_response()
 }
 
-async fn search_json_handler(
+async fn opensearch_handler(headers: HeaderMap) -> impl IntoResponse {
+    let host = headers
+        .get(HOST)
+        .and_then(|v| v.to_str().ok())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("127.0.0.1:8080");
+    let scheme = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .filter(|s| matches!(*s, "http" | "https"))
+        .unwrap_or("http");
+
+    let mut xml = String::with_capacity(512);
+    xml.push_str(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+        <OpenSearchDescription xmlns=\"http://a9.com/-/spec/opensearch/1.1/\">\n\
+          <ShortName>srch</ShortName>\n\
+          <Description>Fast, privacy-focused Rust metasearch engine</Description>\n\
+          <InputEncoding>UTF-8</InputEncoding>\n\
+          <Url type=\"text/html\" method=\"get\" template=\"",
+    );
+    write_escaped(&mut xml, scheme);
+    xml.push_str("://");
+    write_escaped(&mut xml, host);
+    xml.push_str(
+        "/search?q={searchTerms}\"/>\n\
+          <Url type=\"application/json\" method=\"get\" template=\"",
+    );
+    write_escaped(&mut xml, scheme);
+    xml.push_str("://");
+    write_escaped(&mut xml, host);
+    xml.push_str(
+        "/api/search?q={searchTerms}\"/>\n\
+        </OpenSearchDescription>\n",
+    );
+
+    (
+        StatusCode::OK,
+        [(
+            CONTENT_TYPE,
+            HeaderValue::from_static("application/opensearchdescription+xml; charset=utf-8"),
+        )],
+        xml,
+    )
+}
+
+async fn search_api_get_handler(
     State(state): State<RouterState>,
     Query(params): Query<SearchParams>,
-) -> impl IntoResponse {
+) -> Response {
+    execute_api_search(state, params).await
+}
+
+async fn search_api_post_handler(
+    State(state): State<RouterState>,
+    Json(params): Json<SearchParams>,
+) -> Response {
+    execute_api_search(state, params).await
+}
+
+async fn execute_api_search(state: RouterState, params: SearchParams) -> Response {
+    if params.q.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            [(CONTENT_TYPE, HeaderValue::from_static("application/json"))],
+            r#"{"error":"missing required query parameter 'q'"}"#,
+        )
+            .into_response();
+    }
+
+    let fmt = params
+        .format
+        .as_deref()
+        .unwrap_or("json")
+        .to_ascii_lowercase();
     let query = build_query(&params);
     let cached = state.app.metasearch.search_cached(&query).await;
-    (
-        [(CONTENT_TYPE, HeaderValue::from_static("application/json"))],
-        cached.json_bytes(),
+
+    match fmt.as_str() {
+        "rss" => {
+            let rss = render_rss(&cached.response);
+            (
+                StatusCode::OK,
+                [(
+                    CONTENT_TYPE,
+                    HeaderValue::from_static("application/rss+xml; charset=utf-8"),
+                )],
+                rss,
+            )
+                .into_response()
+        }
+        "csv" => {
+            let csv = render_csv(&cached.response);
+            (
+                StatusCode::OK,
+                [(
+                    CONTENT_TYPE,
+                    HeaderValue::from_static("text/csv; charset=utf-8"),
+                )],
+                csv,
+            )
+                .into_response()
+        }
+        _ => (
+            StatusCode::OK,
+            [(CONTENT_TYPE, HeaderValue::from_static("application/json"))],
+            cached.json_bytes(),
+        )
+            .into_response(),
+    }
+}
+
+async fn engines_api_handler(State(state): State<RouterState>) -> impl IntoResponse {
+    Json(state.app.metasearch.engines_info())
+}
+
+async fn fetch_api_handler(
+    State(state): State<RouterState>,
+    Query(params): Query<FetchParams>,
+) -> Response {
+    let Ok(url) = Url::parse(&params.url) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            [(CONTENT_TYPE, HeaderValue::from_static("application/json"))],
+            r#"{"error":"invalid url"}"#,
+        )
+            .into_response();
+    };
+    if !verify_public_url_dns_with(&url, state.app.metasearch.doh_resolver().map(Arc::as_ref))
+        .await
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            [(CONTENT_TYPE, HeaderValue::from_static("application/json"))],
+            r#"{"error":"blocked non-public url"}"#,
+        )
+            .into_response();
+    }
+    match fetch_single_markdown(
+        state.app.metasearch.fetcher(),
+        &url,
+        state.app.enrich_timeout,
     )
+    .await
+    {
+        Some(markdown) => {
+            let html = render_markdown_to_safe_html(&markdown);
+            Json(serde_json::json!({
+                "url": url.as_str(),
+                "markdown": markdown,
+                "html": html,
+            }))
+            .into_response()
+        }
+        None => (
+            StatusCode::BAD_GATEWAY,
+            [(CONTENT_TYPE, HeaderValue::from_static("application/json"))],
+            r#"{"error":"failed to extract readable content"}"#,
+        )
+            .into_response(),
+    }
+}
+
+fn render_rss(resp: &SearchResponse) -> String {
+    let mut out = String::with_capacity(2048);
+    out.push_str(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+        <rss version=\"2.0\"><channel><title>",
+    );
+    write_escaped(&mut out, &resp.query);
+    out.push_str(" - srch</title><description>srch metasearch results</description>");
+    for hit in &resp.hits {
+        out.push_str("<item><title>");
+        write_escaped(&mut out, &hit.title);
+        out.push_str("</title><link>");
+        write_escaped(&mut out, &hit.url);
+        out.push_str("</link><description>");
+        write_escaped(&mut out, &hit.snippet);
+        out.push_str("</description></item>");
+    }
+    out.push_str("</channel></rss>\n");
+    out
+}
+
+fn render_csv(resp: &SearchResponse) -> String {
+    let mut out = String::with_capacity(1024);
+    out.push_str("rank,title,url,snippet,engines,score\n");
+    for (i, hit) in resp.hits.iter().enumerate() {
+        let _ = writeln!(
+            out,
+            "{},{},{},{},{},{:.4}",
+            i + 1,
+            csv_cell(&hit.title),
+            csv_cell(&hit.url),
+            csv_cell(&hit.snippet),
+            csv_cell(&hit.engines.join("|")),
+            hit.score
+        );
+    }
+    out
+}
+
+fn csv_cell(s: &str) -> String {
+    let escaped = s.replace('"', "\"\"");
+    format!("\"{escaped}\"")
 }
 
 async fn fetch_markdown_handler(
@@ -865,7 +1073,8 @@ fn render_page(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
         <meta name=\"referrer\" content=\"no-referrer\">\
-        <meta name=\"robots\" content=\"noindex, nofollow\"><title>",
+        <meta name=\"robots\" content=\"noindex, nofollow\">\
+        <link rel=\"search\" type=\"application/opensearchdescription+xml\" title=\"srch\" href=\"/opensearch.xml\"><title>",
     );
     if query.is_empty() {
         out.push_str("srch");

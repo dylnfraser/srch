@@ -75,10 +75,13 @@ srch serve --host 127.0.0.1 --port 8080
 
 Endpoints:
 - `GET /` — Minimal dark/light HTML search UI (`POST /search` by default, zero JS, instant answers)
-- `POST /search` / `GET /search` — Server-rendered HTML results (web, news, proxied images, tech, reference)
+- `POST /search` / `GET /search` — Server-rendered HTML results (web, news, proxied images, tech, code, reference)
+- `GET /opensearch.xml` — OpenSearch descriptor for adding `srch` as a browser search engine (no suggestions endpoint)
 - `GET /fetch?url=...` — On-demand `crwlr` Markdown-to-HTML reader (SSRF-protected)
 - `GET /img?url=...` — SSRF-protected raster image proxy (prevents IP/referrer leaks to image hosts)
-- `GET /api/search?q=...&category=general&time=any&limit=20&fetch=0` — JSON metasearch API
+- `GET` / `POST /api/search` — Search API (`q`, `category`, `time`, `page`, `limit`, `fetch`, `engines`, `format=json|rss|csv`)
+- `GET /api/engines` — List all configured engines, categories, and weights (JSON)
+- `GET /api/fetch?url=...` — Extract Markdown + safe HTML for a public URL (JSON, SSRF-protected)
 - `GET /health` — Per-engine circuit breaker & EWMA latency snapshot (JSON)
 - `GET /robots.txt` — Disallows all crawlers
 

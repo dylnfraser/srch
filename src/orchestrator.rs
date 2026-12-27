@@ -17,6 +17,14 @@ use crate::privacy::{DohResolver, build_search_client, sanitize_query};
 use crate::ranker::fuse_results;
 use crate::types::{EngineOutcome, EngineRunStatus, SearchHit, SearchQuery, SearchResponse};
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct EngineInfo {
+    pub id: String,
+    pub weight: f64,
+    pub primary: bool,
+    pub categories: Vec<String>,
+}
+
 pub struct Metasearch {
     config: EngineConfig,
     search_client: reqwest::Client,
@@ -137,6 +145,23 @@ impl Metasearch {
 
     pub fn engine_ids(&self) -> Vec<&'static str> {
         self.engines.iter().map(|e| e.id()).collect()
+    }
+
+    pub fn engines_info(&self) -> Vec<EngineInfo> {
+        self.engines
+            .iter()
+            .map(|e| EngineInfo {
+                id: e.id().to_string(),
+                weight: self
+                    .config
+                    .engine_weights
+                    .get(e.id())
+                    .copied()
+                    .unwrap_or_else(|| e.weight()),
+                primary: e.is_primary(),
+                categories: e.categories().iter().map(ToString::to_string).collect(),
+            })
+            .collect()
     }
 
     pub fn health_snapshot(&self) -> Vec<EngineHealthSnapshot> {
