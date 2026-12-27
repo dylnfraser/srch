@@ -632,8 +632,10 @@ input[type=search]{flex:1;min-width:0;height:100%;border:0;background:transparen
 .qbox button{display:inline-flex;align-items:center;justify-content:center;border:0;border-left:1px solid var(--rule);background:transparent;color:var(--fg);height:100%;padding:0 .85rem;cursor:pointer;font-size:.82rem;line-height:1;flex-shrink:0}\
 .qbox button:hover{background:var(--acc-bg)}\
 .controls{display:flex;gap:.4rem;align-items:center;flex-shrink:0}\
-select,input[type=number]{font:inherit;font-size:.82rem;height:2.35rem;line-height:normal;padding:0 .6rem;border:1px solid var(--rule);border-radius:6px;background:var(--surf);color:var(--fg);margin:0;outline:none;vertical-align:middle}\
-select{padding-right:1.5rem}\
+.sel{position:relative;display:inline-flex;align-items:center}\
+.sel::after{content:'';position:absolute;right:.65rem;top:50%;width:5px;height:5px;border-right:1.5px solid var(--mut);border-bottom:1.5px solid var(--mut);transform:translateY(-65%) rotate(45deg);pointer-events:none}\
+select,input[type=number]{font:inherit;font-size:.82rem;height:2.35rem;line-height:normal;padding:0 .65rem;border:1px solid var(--rule);border-radius:6px;background:var(--surf);color:var(--fg);margin:0;outline:none;vertical-align:middle}\
+select{appearance:none;-webkit-appearance:none;padding-right:1.85rem;cursor:pointer}\
 select:focus,input[type=number]:focus,.pager button:focus-visible{outline:none;border-color:var(--acc);box-shadow:0 0 0 2px var(--acc-bg)}\
 a:focus-visible,summary:focus-visible,.tabs button:focus-visible,.qbox button:focus-visible{outline:1px solid var(--acc);outline-offset:2px}\
 input[type=number]{width:3.2rem;text-align:center}\
@@ -696,10 +698,10 @@ summary{cursor:pointer;font-size:.8rem;color:var(--mut)}\
 @media(max-width:600px){\
 .top-row{flex-direction:column;align-items:stretch;gap:.55rem}\
 .qbox{flex:0 0 auto;width:100%}\
-.controls{width:100%}.controls select{flex:1}\
+.controls{width:100%}.controls .sel{flex:1}.controls select{width:100%}\
 select,input[type=number]{font-size:16px}\
 .home form.search{flex-direction:column;align-items:stretch}\
-.home form.search select{width:100%}\
+.home form.search .sel,.home form.search select{width:100%}\
 .foot{flex-direction:column;align-items:flex-start}\
 }\
 </style>";
@@ -741,14 +743,14 @@ fn render_page(
             <input type=\"search\" name=\"q\" placeholder=\"Search the web...\" autofocus>\
             <button class=\"px\" type=\"submit\">search</button>\
             </div>\
-            <select name=\"category\" aria-label=\"Category\">",
+            <span class=\"sel\"><select name=\"category\" aria-label=\"Category\">",
         );
         for &cat in ALL_CATEGORIES {
             let sel = if cat == category { " selected" } else { "" };
             let _ = write!(out, "<option value=\"{cat}\"{sel}>{cat}</option>");
         }
         out.push_str(
-            "</select></form>\
+            "</select></span></form>\
             <p class=\"meta px\">post search · proxied images · zero tracking · <a href=\"/health\">health</a></p>\
             </div></body></html>",
         );
@@ -769,7 +771,7 @@ fn render_page(
     out.push_str(
         "\" placeholder=\"Search...\" autofocus>\
         <button class=\"px\" type=\"submit\">go</button></div>\
-        <div class=\"controls\"><select name=\"time\" aria-label=\"Time range\">",
+        <div class=\"controls\"><span class=\"sel\"><select name=\"time\" aria-label=\"Time range\">",
     );
     for (t, label) in [
         (TimeRange::Any, "any time"),
@@ -783,7 +785,7 @@ fn render_page(
     }
     let _ = write!(
         out,
-        "</select>\
+        "</select></span>\
         <input type=\"number\" name=\"fetch\" min=\"0\" max=\"5\" value=\"{fetch_top}\" title=\"Extract Markdown for top N results\">\
         </div></form></div><nav class=\"tabs\">"
     );
