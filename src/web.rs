@@ -518,7 +518,9 @@ input[type=search]{flex:1;min-width:0;height:100%;border:0;background:transparen
 .qbox button{border:0;border-left:1px solid var(--rule);background:transparent;color:var(--fg);height:100%;padding:0 .85rem;cursor:pointer;font-size:.82rem;flex-shrink:0}\
 .qbox button:hover{background:var(--acc-bg)}\
 .controls{display:flex;gap:.4rem;align-items:center;flex-shrink:0}\
-select,input[type=number]{font:inherit;font-size:.82rem;height:2.35rem;line-height:1;padding:0 .55rem;border:1px solid var(--rule);border-radius:6px;background:var(--surf);color:var(--fg);margin:0}\
+select,input[type=number]{font:inherit;font-size:.82rem;height:2.35rem;line-height:1;padding:0 .55rem;border:1px solid var(--rule);border-radius:6px;background:var(--surf);color:var(--fg);margin:0;outline:none}\
+select:focus,input[type=number]:focus,.pager button:focus-visible{outline:none;border-color:var(--acc);box-shadow:0 0 0 2px var(--acc-bg)}\
+a:focus-visible,summary:focus-visible,.tabs button:focus-visible,.qbox button:focus-visible{outline:1px solid var(--acc);outline-offset:2px}\
 input[type=number]{width:3.2rem;text-align:center}\
 .tabs{display:flex;gap:.15rem;margin-top:.65rem;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}\
 .tabs::-webkit-scrollbar{display:none}\
@@ -528,6 +530,13 @@ input[type=number]{width:3.2rem;text-align:center}\
 .tabs button.active{color:var(--fg);border-bottom-color:var(--acc)}\
 main.wrap{padding-top:1.15rem;padding-bottom:2rem}\
 .meta{color:var(--mut);font-size:.78rem;margin:0 0 .85rem;line-height:1.5;overflow-wrap:anywhere}\
+.meta-bar{display:flex;flex-wrap:wrap;align-items:baseline;gap:.5rem;margin:0 0 .9rem}\
+.meta-bar .meta{margin:0}\
+.eng-toggle{margin:0;border:0;padding:0;background:transparent}\
+.eng-toggle summary{font-size:.74rem;color:var(--mut);list-style:none}\
+.eng-toggle summary::-webkit-details-marker{display:none}\
+.eng-toggle summary:hover{color:var(--fg)}\
+.eng-toggle p{margin:.35rem 0 0}\
 .instant{background:var(--surf);border:1px solid var(--rule);border-left:2px solid var(--acc);border-radius:6px;padding:.75rem 1rem;margin:0 0 1.15rem;overflow-wrap:anywhere}\
 .instant .px{font-size:.72rem;color:var(--mut);text-transform:uppercase}\
 .instant strong{display:block;font-size:1.18rem;font-weight:600;margin-top:.2rem}\
@@ -692,12 +701,12 @@ fn render_page(
     let cutoff_note = if resp.early_cutoff { " · cutoff" } else { "" };
     let _ = write!(
         out,
-        "<p class=\"meta px\">{} results · {}ms{cutoff_note}",
+        "<div class=\"meta-bar\"><p class=\"meta px\">{} results · {}ms{cutoff_note}</p>",
         resp.hits.len(),
         resp.elapsed_ms
     );
     if !resp.engines.is_empty() {
-        out.push_str(" — ");
+        out.push_str("<details class=\"eng-toggle\"><summary class=\"px\">[engines]</summary><p class=\"meta px\">");
         for (i, eng) in resp.engines.iter().enumerate() {
             if i > 0 {
                 out.push_str(" · ");
@@ -717,8 +726,9 @@ fn render_page(
                 EngineRunStatus::Error { .. } => out.push_str(" err"),
             }
         }
+        out.push_str("</p></details>");
     }
-    out.push_str("</p>");
+    out.push_str("</div>");
 
     if resp.hits.is_empty() {
         out.push_str("<p class=\"meta\">No results found.</p>");
@@ -749,15 +759,10 @@ fn render_page(
                 url::form_urlencoded::byte_serialize(hit.url.as_bytes()).collect();
             out.push_str("<li class=\"hit\"><div class=\"hit-host\"><span class=\"hit-url\">");
             write_escaped(&mut out, &hit.url);
-            out.push_str("</span><span class=\"hit-badges\">");
-            for eng in &hit.engines {
-                out.push_str("<span class=\"tag px\">");
-                write_escaped(&mut out, eng);
-                out.push_str("</span>");
-            }
             let _ = write!(
                 out,
-                "<a class=\"pill px\" href=\"/fetch?url={encoded_url}\">reader</a></span></div>\
+                "</span><span class=\"hit-badges\">\
+                <a class=\"pill px\" href=\"/fetch?url={encoded_url}\">reader</a></span></div>\
                 <h3><a href=\""
             );
             write_escaped(&mut out, &hit.url);
