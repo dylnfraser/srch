@@ -514,7 +514,7 @@ form.search{display:flex;gap:.45rem;align-items:center;flex-wrap:wrap;min-width:
 .top-row form.search{flex:1}\
 .qbox{display:flex;flex:1 1 16rem;min-width:0;height:2.35rem;border:1px solid var(--rule);border-radius:6px;background:var(--surf);overflow:hidden}\
 .qbox:focus-within{border-color:var(--acc);box-shadow:0 0 0 2px var(--acc-bg)}\
-input[type=search]{flex:1;min-width:0;height:100%;border:0;background:transparent;color:var(--fg);font:inherit;padding:0 .75rem;outline:none}\
+input[type=search]{flex:1;min-width:0;height:100%;border:0;background:transparent;color:var(--fg);font:inherit;font-size:16px;padding:0 .75rem;outline:none}\
 .qbox button{border:0;border-left:1px solid var(--rule);background:transparent;color:var(--fg);height:100%;padding:0 .85rem;cursor:pointer;font-size:.82rem;flex-shrink:0}\
 .qbox button:hover{background:var(--acc-bg)}\
 .controls{display:flex;gap:.4rem;align-items:center;flex-shrink:0}\
@@ -572,6 +572,7 @@ summary{cursor:pointer;font-size:.8rem;color:var(--mut)}\
 .top-row{flex-direction:column;align-items:stretch;gap:.55rem}\
 .qbox{flex:0 0 auto;width:100%}\
 .controls{width:100%}.controls select{flex:1}\
+select,input[type=number]{font-size:16px}\
 .home form.search{flex-direction:column;align-items:stretch}\
 .home form.search select{width:100%}\
 .hit-host{flex-direction:column;align-items:flex-start;gap:.25rem}\
