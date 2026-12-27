@@ -112,6 +112,7 @@ pub fn parse_bing_news_rss(xml: &str, max_hits: usize) -> Vec<SearchHit> {
             } else {
                 Some(pub_date)
             },
+            thumbnail_url: None,
         });
     }
 

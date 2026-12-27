@@ -113,6 +113,7 @@ pub fn parse_brave_html(html: &str, max_hits: usize) -> Vec<SearchHit> {
             engine: "brave".to_string(),
             rank: hits.len() + 1,
             published: None,
+            thumbnail_url: None,
         });
     }
 

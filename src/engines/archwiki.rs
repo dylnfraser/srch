@@ -92,6 +92,7 @@ impl SearchEngine for ArchWikiEngine {
                         engine: self.id().to_string(),
                         rank: idx + 1,
                         published: item.timestamp,
+                        thumbnail_url: None,
                     }
                 })
                 .collect();

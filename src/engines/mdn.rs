@@ -81,6 +81,7 @@ impl SearchEngine for MdnEngine {
                         engine: self.id().to_string(),
                         rank: idx + 1,
                         published: None,
+                        thumbnail_url: None,
                     }
                 })
                 .collect();

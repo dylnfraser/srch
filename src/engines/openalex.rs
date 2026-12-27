@@ -101,6 +101,7 @@ impl SearchEngine for OpenAlexEngine {
                     engine: self.id().to_string(),
                     rank: hits.len() + 1,
                     published: work.publication_year.map(|y| y.to_string()),
+                    thumbnail_url: None,
                 });
             }
 

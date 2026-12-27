@@ -62,6 +62,7 @@ fn make_hit(engine: &str, rank: usize, title: &str, url: &str) -> SearchHit {
         engine: engine.to_string(),
         rank,
         published: None,
+        thumbnail_url: None,
     }
 }
 

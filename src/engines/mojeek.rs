@@ -79,6 +79,7 @@ pub fn parse_mojeek_html(html: &str, max_hits: usize) -> Vec<SearchHit> {
             engine: "mojeek".to_string(),
             rank: hits.len() + 1,
             published: None,
+            thumbnail_url: None,
         });
     }
 

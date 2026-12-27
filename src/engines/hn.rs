@@ -120,6 +120,7 @@ impl SearchEngine for HnEngine {
                     engine: self.id().to_string(),
                     rank: hits.len() + 1,
                     published: item.created_at,
+                    thumbnail_url: None,
                 });
             }
 

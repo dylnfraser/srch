@@ -8,6 +8,7 @@ pub mod crossref;
 pub mod ddg;
 pub mod github;
 pub mod hn;
+pub mod images;
 pub mod mdn;
 pub mod mojeek;
 pub mod npm;
@@ -75,6 +76,9 @@ pub fn default_engines() -> Vec<Arc<dyn SearchEngine>> {
         Arc::new(openalex::OpenAlexEngine),
         Arc::new(arxiv::ArxivEngine),
         Arc::new(crossref::CrossrefEngine),
+        // Image engines (proxied through /img in Web UI)
+        Arc::new(images::OpenverseImagesEngine),
+        Arc::new(images::WikimediaImagesEngine),
     ]
 }
 

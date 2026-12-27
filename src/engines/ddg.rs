@@ -95,6 +95,7 @@ pub fn parse_ddg_html(html: &str, max_hits: usize) -> Vec<SearchHit> {
             engine: "ddg".to_string(),
             rank: hits.len() + 1,
             published: None,
+            thumbnail_url: None,
         });
     }
 

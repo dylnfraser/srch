@@ -106,6 +106,7 @@ impl SearchEngine for NpmEngine {
                         engine: self.id().to_string(),
                         rank: idx + 1,
                         published: pkg.date,
+                        thumbnail_url: None,
                     }
                 })
                 .collect();

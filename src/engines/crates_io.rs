@@ -93,6 +93,7 @@ impl SearchEngine for CratesIoEngine {
                         engine: self.id().to_string(),
                         rank: idx + 1,
                         published: c.updated_at,
+                        thumbnail_url: None,
                     }
                 })
                 .collect();

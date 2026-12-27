@@ -88,6 +88,7 @@ impl SearchEngine for GitHubEngine {
                         engine: self.id().to_string(),
                         rank: idx + 1,
                         published: repo.updated_at,
+                        thumbnail_url: None,
                     }
                 })
                 .collect();

@@ -120,6 +120,10 @@ impl Metasearch {
         &self.fetcher
     }
 
+    pub fn search_client(&self) -> &reqwest::Client {
+        &self.search_client
+    }
+
     pub fn engine_ids(&self) -> Vec<&'static str> {
         self.engines.iter().map(|e| e.id()).collect()
     }
@@ -175,10 +179,13 @@ impl Metasearch {
                 category: clean_query.category,
                 elapsed_ms: 0,
                 early_cutoff: false,
+                instant_answer: None,
                 hits: Vec::new(),
                 engines: Vec::new(),
             })));
         }
+
+        let instant_answer = crate::instant::evaluate(&clean_query.text);
 
         let resp_key = ResponseCacheKey {
             query: normalized_q.clone(),
@@ -337,7 +344,13 @@ impl Metasearch {
         // Drop remaining slow futures immediately on early cutoff.
         drop(in_flight);
 
-        let mut hits = fuse_results(&query.text, &batches, query.limit);
+        let mut hits = fuse_results(
+            &query.text,
+            &batches,
+            query.limit,
+            &self.config.block_domains,
+            &self.config.boost_domains,
+        );
 
         if query.fetch_top > 0 && !hits.is_empty() {
             enrich_hits(
@@ -357,6 +370,7 @@ impl Metasearch {
             category: query.category,
             elapsed_ms: started.elapsed().as_millis() as u64,
             early_cutoff,
+            instant_answer,
             hits,
             engines: outcomes,
         });

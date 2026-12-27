@@ -82,6 +82,7 @@ pub fn parse_arxiv_atom(xml: &str) -> Vec<SearchHit> {
             engine: "arxiv".to_string(),
             rank: hits.len() + 1,
             published,
+            thumbnail_url: None,
         });
     }
 

@@ -103,6 +103,7 @@ impl SearchEngine for CrossrefEngine {
                     engine: self.id().to_string(),
                     rank: hits.len() + 1,
                     published: None,
+                    thumbnail_url: None,
                 });
             }
 
