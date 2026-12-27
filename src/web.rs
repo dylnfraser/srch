@@ -30,6 +30,7 @@ use crate::types::{Category, EngineRunStatus, SearchQuery, SearchResponse, TimeR
 
 const GEIST_WOFF2: &[u8] = include_bytes!("../assets/fonts/Geist-Variable.woff2");
 const GEIST_PIXEL_WOFF2: &[u8] = include_bytes!("../assets/fonts/GeistPixel-Square.woff2");
+const APP_JS: &[u8] = include_bytes!("../assets/app.js");
 
 const ALL_CATEGORIES: &[Category] = &[
     Category::General,
@@ -318,6 +319,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/img", get(image_proxy_handler))
         .route("/fonts/geist.woff2", get(geist_font_handler))
         .route("/fonts/geist-pixel.woff2", get(geist_pixel_font_handler))
+        .route("/app.js", get(app_js_handler))
         .route("/opensearch.xml", get(opensearch_handler))
         .route(
             "/api/search",
@@ -365,6 +367,23 @@ async fn geist_pixel_font_handler() -> impl IntoResponse {
     )
 }
 
+async fn app_js_handler() -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        [
+            (
+                CONTENT_TYPE,
+                HeaderValue::from_static("application/javascript; charset=utf-8"),
+            ),
+            (
+                CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=31536000, immutable"),
+            ),
+        ],
+        APP_JS,
+    )
+}
+
 async fn rate_limit_middleware(
     State(state): State<AppState>,
     req: Request,
@@ -400,12 +419,13 @@ async fn rate_limit_middleware(
 
 /// Apply strict SearXNG-style privacy & security headers to every response.
 async fn privacy_headers(req: Request, next: Next) -> Response {
-    let is_font = req.uri().path().starts_with("/fonts/");
+    let path = req.uri().path();
+    let is_static = path.starts_with("/fonts/") || path == "/app.js";
     let mut resp = next.run(req).await;
     let headers = resp.headers_mut();
 
     headers.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
-    if !is_font && !headers.contains_key(CACHE_CONTROL) {
+    if !is_static && !headers.contains_key(CACHE_CONTROL) {
         headers.insert(
             CACHE_CONTROL,
             HeaderValue::from_static("no-store, private"),
@@ -414,7 +434,7 @@ async fn privacy_headers(req: Request, next: Next) -> Response {
     headers.insert(
         HeaderName::from_static("content-security-policy"),
         HeaderValue::from_static(
-            "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+            "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; font-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
         ),
     );
     headers.insert(
@@ -1009,7 +1029,9 @@ main.wrap{padding-top:1.15rem;padding-bottom:1.25rem}\
 .instant .px{font-size:.72rem;color:var(--mut);text-transform:uppercase}\
 .instant strong{display:block;font-size:1.18rem;font-weight:600;margin-top:.2rem}\
 ul.results{list-style:none;padding:0;margin:0;display:flex;flex-direction:column;gap:1.25rem}\
-.hit{min-width:0}\
+.hit{min-width:0;padding-left:.65rem;margin-left:-.65rem;border-left:2px solid transparent;transition:border-color .1s ease}\
+.hit.kb-sel{border-left-color:var(--acc)}\
+.img-card.kb-sel{border-color:var(--acc);box-shadow:0 0 0 2px var(--acc-bg)}\
 .hit-host{font-size:.78rem;color:var(--mut);display:flex;flex-wrap:nowrap;justify-content:space-between;gap:.5rem;align-items:center;margin-bottom:.2rem;min-width:0}\
 .hit-url{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1}\
 .hit-badges{display:inline-flex;gap:.3rem;align-items:center;flex-shrink:0;margin-left:auto}\
@@ -1046,6 +1068,8 @@ summary{cursor:pointer;font-size:.8rem;color:var(--mut)}\
 .prose code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.88em}\
 .prose table{border-collapse:collapse;width:100%;margin:.85rem 0;font-size:.86rem;display:block;overflow-x:auto}\
 .prose th,.prose td{border:1px solid var(--rule);padding:.4rem .55rem;text-align:left}\
+.kb-hint{display:none}\
+@media(min-width:601px){.kb-hint{display:inline}}\
 @media(max-width:600px){\
 .top-row{flex-direction:column;align-items:stretch;gap:.55rem}\
 .qbox{flex:0 0 auto;width:100%}\
@@ -1082,7 +1106,7 @@ fn render_page(
     }
     out.push_str("</title>");
     out.push_str(STYLE_SHEET);
-    out.push_str("</head><body>");
+    out.push_str("<script src=\"/app.js\" defer></script></head><body>");
 
     // Centered Kagi/semicentric-style home view when no query has been submitted.
     let Some(resp) = response else {
@@ -1261,12 +1285,12 @@ fn render_page(
     // POST-based pagination keeps queries out of URLs and browser history.
     out.push_str("<nav class=\"pager\">");
     if page > 1 {
-        write_page_form(&mut out, query, category, time_range, page - 1, fetch_top, "← prev");
+        write_page_form(&mut out, query, category, time_range, page - 1, fetch_top, "← prev", "prev");
     }
     let _ = write!(out, "<span class=\"meta px\" style=\"margin:0\">page {page}</span>");
-    write_page_form(&mut out, query, category, time_range, page + 1, fetch_top, "next →");
+    write_page_form(&mut out, query, category, time_range, page + 1, fetch_top, "next →", "next");
     out.push_str("</nav></main><footer class=\"wrap\"><div class=\"foot px\">\
-        <span>post search · proxied images · zero tracking</span>\
+        <span>post search · proxied images · zero tracking<span class=\"kb-hint\"> · / search · j/k nav · r reader · 1-6 tabs</span></span>\
         <a href=\"/health\">engine health</a>\
         </div></footer></body></html>");
     out
@@ -1280,6 +1304,7 @@ fn write_page_form(
     target_page: usize,
     fetch_top: usize,
     label: &str,
+    nav: &str,
 ) {
     out.push_str("<form action=\"/search\" method=\"post\"><input type=\"hidden\" name=\"q\" value=\"");
     write_escaped(out, query);
@@ -1289,7 +1314,7 @@ fn write_page_form(
         <input type=\"hidden\" name=\"time\" value=\"{time_range}\">\
         <input type=\"hidden\" name=\"page\" value=\"{target_page}\">\
         <input type=\"hidden\" name=\"fetch\" value=\"{fetch_top}\">\
-        <button class=\"px\" type=\"submit\">{label}</button></form>"
+        <button class=\"px\" type=\"submit\" data-nav=\"{nav}\">{label}</button></form>"
     );
 }
 
