@@ -34,7 +34,7 @@ static SESSION_UA: OnceLock<&'static str> = OnceLock::new();
 /// triggering Bing's WAF decoy SERPs while still avoiding a custom fingerprint.
 #[inline]
 pub fn next_user_agent() -> &'static str {
-    *SESSION_UA.get_or_init(|| {
+    SESSION_UA.get_or_init(|| {
         let idx = (RandomState::new().hash_one(std::process::id()) as usize) % USER_AGENTS.len();
         USER_AGENTS[idx]
     })
@@ -252,6 +252,7 @@ pub fn is_tracking_query_param(key: &str) -> bool {
             | "gbraid"
             | "wbraid"
             | "msclkid"
+            | "msockid"
             | "yclid"
             | "mc_cid"
             | "mc_eid"

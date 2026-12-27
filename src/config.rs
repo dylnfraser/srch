@@ -74,7 +74,7 @@ pub struct EngineConfig {
 impl Default for EngineConfig {
     fn default() -> Self {
         Self {
-            engine_timeout: Duration::from_millis(1400),
+            engine_timeout: Duration::from_millis(1800),
             quorum_engines: 2,
             quorum_min_hits: 8,
             grace_window: Duration::from_millis(120),

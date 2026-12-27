@@ -104,10 +104,16 @@ pub fn fuse_results(
         }
     }
 
-    let query_terms: Vec<&str> = query
-        .split_whitespace()
-        .filter(|t| t.len() >= 2)
+    let mut query_terms: Vec<&str> = query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| t.len() >= 2 && !crate::orchestrator::is_stopword(t))
         .collect();
+    if query_terms.is_empty() {
+        query_terms = query
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|t| t.len() >= 2)
+            .collect();
+    }
 
     let mut ranked: Vec<Candidate> = merged
         .into_values()
@@ -116,21 +122,21 @@ pub fn fuse_results(
             if c.engines.len() > 1 {
                 c.score += 0.004 * (c.engines.len() - 1) as f64;
             }
-            // Zero-allocation ASCII case-insensitive lexical scoring across title, URL, and snippet.
+            // Zero-allocation ASCII case-insensitive word-boundary lexical scoring.
             if !query_terms.is_empty() {
                 let title_url_matched = query_terms
                     .iter()
                     .filter(|term| {
-                        contains_ascii_ci(&c.title, term)
-                            || contains_ascii_ci(&c.canonical_url, term)
+                        crate::orchestrator::contains_word_term_ci(&c.title, term)
+                            || crate::orchestrator::contains_word_term_ci(&c.canonical_url, term)
                     })
                     .count();
                 let any_matched = query_terms
                     .iter()
                     .filter(|term| {
-                        contains_ascii_ci(&c.title, term)
-                            || contains_ascii_ci(&c.canonical_url, term)
-                            || contains_ascii_ci(&c.snippet, term)
+                        crate::orchestrator::contains_word_term_ci(&c.title, term)
+                            || crate::orchestrator::contains_word_term_ci(&c.canonical_url, term)
+                            || crate::orchestrator::contains_word_term_ci(&c.snippet, term)
                     })
                     .count();
                 let coverage = any_matched as f64 / query_terms.len() as f64;
@@ -148,7 +154,8 @@ pub fn fuse_results(
                 if host_matches {
                     c.score += 0.006;
                 }
-                c.score += 0.004 * (title_url_matched as f64 / query_terms.len() as f64);
+                c.score += 0.006 * (title_url_matched as f64 / query_terms.len() as f64);
+                c.score += 0.003 * coverage;
             }
             // User-configured domain boostlist.
             if matches_domain_list(&c.host, boost_domains) {

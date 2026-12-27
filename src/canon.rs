@@ -124,6 +124,16 @@ pub fn canonicalize_url(raw: &str) -> Option<CanonicalUrl> {
         }
     }
 
+    // Normalize mobile Wikipedia hosts (`en.m.wikipedia.org` -> `en.wikipedia.org`)
+    // for both display and deduplication across engines.
+    if let Some(host) = normalized.host_str()
+        && let Some(prefix) = host.strip_suffix(".m.wikipedia.org")
+        && !prefix.is_empty()
+    {
+        let desktop = format!("{prefix}.wikipedia.org");
+        let _ = normalized.set_host(Some(&desktop));
+    }
+
     let display_url = normalized.as_str().to_string();
     let mut canon = normalized;
 

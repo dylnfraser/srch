@@ -318,7 +318,9 @@ impl Metasearch {
         let quorum_engines = self.config.quorum_engines;
         let quorum_min_hits = self.config.quorum_min_hits;
         let grace_window = self.config.grace_window;
-        let required_primary = if scheduled_primary > 0 { 1 } else { 0 };
+        // Require up to 2 primary web engines (e.g. Bing + DDG) before early cutoff
+        // can abort slower primaries; avoids Bing+Wikipedia alone cutting off DDG.
+        let required_primary = scheduled_primary.min(2);
 
         loop {
             if in_flight.is_empty() {
@@ -350,7 +352,7 @@ impl Metasearch {
             if matches!(task_res.outcome.status, EngineRunStatus::Ok) && task_res.outcome.hit_count > 0
             {
                 ok_engines += 1;
-                if task_res.is_primary {
+                if task_res.is_primary && task_res.outcome.hit_count >= 2 {
                     ok_primary_engines += 1;
                 }
                 total_raw_hits += task_res.outcome.hit_count;
@@ -400,7 +402,7 @@ impl Metasearch {
             .await;
         }
 
-        outcomes.sort_by(|a, b| a.elapsed_ms.cmp(&b.elapsed_ms));
+        outcomes.sort_by_key(|a| a.elapsed_ms);
 
         let response = Arc::new(SearchResponse {
             query: query.text.clone(),
@@ -457,20 +459,18 @@ async fn run_single_engine(
     };
 
     match cache.try_begin_flight(&cache_key) {
-        FlightState::Cached(hits) => {
-            return TaskResult {
-                weight,
-                is_primary,
-                outcome: EngineOutcome {
-                    engine: engine_id.to_string(),
-                    elapsed_ms: started.elapsed().as_millis() as u64,
-                    hit_count: hits.len(),
-                    cached: true,
-                    status: EngineRunStatus::Ok,
-                },
-                hits,
-            };
-        }
+        FlightState::Cached(hits) => TaskResult {
+            weight,
+            is_primary,
+            outcome: EngineOutcome {
+                engine: engine_id.to_string(),
+                elapsed_ms: started.elapsed().as_millis() as u64,
+                hit_count: hits.len(),
+                cached: true,
+                status: EngineRunStatus::Ok,
+            },
+            hits,
+        },
         FlightState::Wait(notify) => {
             let _ = tokio::time::timeout(timeout, notify.notified()).await;
             if let Some(hits) = cache.get(&cache_key) {
@@ -487,7 +487,7 @@ async fn run_single_engine(
                     hits,
                 };
             }
-            return TaskResult {
+            TaskResult {
                 weight,
                 is_primary,
                 hits: Arc::new(Vec::new()),
@@ -498,7 +498,7 @@ async fn run_single_engine(
                     cached: false,
                     status: EngineRunStatus::Timeout,
                 },
-            };
+            }
         }
         FlightState::Leader(notify) => {
             let res = tokio::time::timeout(timeout, engine.search(&client, &query, max_bytes)).await;
@@ -507,7 +507,7 @@ async fn run_single_engine(
             let task_res = match res {
                 Ok(Ok(hits)) => {
                     if is_decoy_batch(&query.text, &hits) {
-                        health.record_failure(engine_id, true);
+                        health.record_failure(engine_id, false);
                         TaskResult {
                             weight,
                             is_primary,
@@ -597,36 +597,129 @@ async fn run_single_engine(
     }
 }
 
-/// Detect poisoned/decoy SERPs (e.g. Bing returning unrelated "WhatsApp Web" results
-/// with HTTP 200 when its WAF triggers): if an engine returns >= 3 hits and ZERO of them
-/// contain any significant query term (len >= 4) in title, URL, or snippet, reject the batch.
+/// Detect poisoned/decoy SERPs (e.g. Bing returning unrelated "WhatsApp Web" or
+/// first-word-truncated "Dissociative Identity Disorder" results with HTTP 200 when its
+/// WAF triggers). Uses stopword-filtered content terms with ASCII word-boundary matching
+/// so partial substrings like `"heal"` inside `"health"` do not mask a decoy batch.
 fn is_decoy_batch(query: &str, hits: &[SearchHit]) -> bool {
     if hits.len() < 3 || crate::instant::evaluate(query).is_some() {
         return false;
     }
     let terms: Vec<&str> = query
         .split(|c: char| !c.is_alphanumeric())
-        .filter(|t| t.len() >= 4)
+        .filter(|t| t.len() >= 3 && !is_stopword(t))
         .collect();
     if terms.is_empty() {
         return false;
     }
-    let any_relevant = hits.iter().any(|h| {
-        terms.iter().any(|t| {
-            contains_ci(&h.title, t) || contains_ci(&h.url, t) || contains_ci(&h.snippet, t)
-        })
-    });
-    !any_relevant
+
+    let mut matching_hits = 0usize;
+    let mut max_terms_in_one_hit = 0usize;
+    let mut matched_term_mask = vec![false; terms.len()];
+
+    for h in hits {
+        let mut hit_terms = 0usize;
+        for (idx, t) in terms.iter().enumerate() {
+            if contains_word_term_ci(&h.title, t)
+                || contains_word_term_ci(&h.url, t)
+                || contains_word_term_ci(&h.snippet, t)
+            {
+                hit_terms += 1;
+                matched_term_mask[idx] = true;
+            }
+        }
+        if hit_terms > 0 {
+            matching_hits += 1;
+            if hit_terms > max_terms_in_one_hit {
+                max_terms_in_one_hit = hit_terms;
+            }
+        }
+    }
+
+    if matching_hits == 0 {
+        return true;
+    }
+    if terms.len() >= 2 && matching_hits == 1 && max_terms_in_one_hit == 1 {
+        return true;
+    }
+    let distinct_terms = matched_term_mask.into_iter().filter(|&b| b).count();
+    terms.len() >= 3 && distinct_terms <= 1
+}
+
+pub(crate) fn is_stopword(term: &str) -> bool {
+    let lower = term.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "the" | "and" | "for" | "are" | "but" | "not" | "you" | "all" | "can" | "had"
+            | "her" | "was" | "one" | "our" | "out" | "did" | "does" | "how" | "what"
+            | "why" | "who" | "when" | "where" | "with" | "from" | "that" | "this"
+            | "have" | "has" | "been" | "will" | "would" | "could" | "should" | "about"
+            | "into" | "more" | "some" | "than" | "them" | "then" | "there" | "these"
+            | "they" | "very" | "just" | "your" | "which" | "their" | "also" | "after"
+            | "most" | "made" | "over" | "such" | "its" | "his" | "she" | "him" | "get"
+            | "got" | "too" | "any" | "may" | "now" | "way" | "use" | "new" | "own"
+    )
+}
+
+/// ASCII case-insensitive word-boundary match with safe inflection/possessive handling:
+/// - `"heal"` matches `"heal"`, `"heals"`, `"healed"`, `"healing"`, `"healer"`, but NOT `"health"`.
+/// - `"uros"` matches `"uro"`, `"uro's"`, `"uros"`.
+/// - `"arm"` matches `"arm"`, `"arms"`, but NOT `"harm"` or `"pharma"`.
+#[inline]
+pub(crate) fn contains_word_term_ci(haystack: &str, needle: &str) -> bool {
+    if contains_word_ci(haystack, needle) {
+        return true;
+    }
+    // Handle possessive/plural query terms like "uros" -> "uro" / "uro's".
+    if needle.len() >= 4
+        && (needle.ends_with('s') || needle.ends_with('S'))
+        && contains_word_ci(haystack, &needle[..needle.len() - 1])
+    {
+        return true;
+    }
+    false
 }
 
 #[inline]
-fn contains_ci(haystack: &str, needle: &str) -> bool {
+fn contains_word_ci(haystack: &str, needle: &str) -> bool {
     let hb = haystack.as_bytes();
     let nb = needle.as_bytes();
-    if nb.len() > hb.len() {
+    if nb.is_empty() || nb.len() > hb.len() {
         return false;
     }
-    hb.windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb))
+    let last = hb.len() - nb.len();
+    for i in 0..=last {
+        if i > 0 && hb[i - 1].is_ascii_alphanumeric() {
+            continue;
+        }
+        if !hb[i..i + nb.len()].eq_ignore_ascii_case(nb) {
+            continue;
+        }
+        let after = &hb[i + nb.len()..];
+        if after.is_empty() || !after[0].is_ascii_alphanumeric() {
+            return true;
+        }
+        // Allow common English inflections directly following the stem without matching
+        // unrelated words (e.g. "heal" -> "healed"/"healing"/"heals", NOT "health").
+        if has_inflection_suffix(after) {
+            return true;
+        }
+    }
+    false
+}
+
+#[inline]
+fn has_inflection_suffix(after: &[u8]) -> bool {
+    const SUFFIXES: &[&[u8]] = &[b"s", b"es", b"ed", b"ing", b"er", b"ers"];
+    for &suf in SUFFIXES {
+        if after.len() >= suf.len()
+            && after[..suf.len()].eq_ignore_ascii_case(suf)
+            && (after.len() == suf.len() || !after[suf.len()].is_ascii_alphanumeric())
+        {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -660,5 +753,63 @@ mod tests {
             mk("Hyronic Setup", "https://voxel.shop/hyronic", "Minecraft setup"),
         ];
         assert!(!is_decoy_batch("hyronic minecraft survival setup", &real));
+    }
+
+    #[test]
+    fn rejects_bing_first_word_did_decoy_even_with_health_substring() {
+        let decoy = vec![
+            mk(
+                "Dissociative Identity Disorder (DID): Symptoms & Treatment",
+                "https://my.clevelandclinic.org/health/diseases/9792-dissociative-identity-disorder",
+                "Dissociative identity disorder (DID) is a mental health condition",
+            ),
+            mk(
+                "DID Definition & Meaning - Merriam-Webster",
+                "https://www.merriam-webster.com/dictionary/did",
+                "The meaning of DID is past tense of do.",
+            ),
+            mk(
+                "Dissociative Identity Disorder (Multiple Personality Disorder)",
+                "https://www.webmd.com/mental-health/dissociative-identity-disorder",
+                "Learn about dissociative identity disorder (DID).",
+            ),
+        ];
+        assert!(is_decoy_batch("did yuta heal uros arm jjk", &decoy));
+
+        let real = vec![
+            mk(
+                "Is Uro still missing her left arm? : r/Jujutsushi",
+                "https://www.reddit.com/r/Jujutsushi/comments/12anr9w/is_uro_still_missing_her_left_arm",
+                "Uro talked with yuta not even 30 minutes after her injury",
+            ),
+            mk(
+                "Why Did Yuta Cut Off Inumaki's Arm in JJK?",
+                "https://epicstream.com/article/why-did-yuta-cut-off-inumaki-arm-jjk",
+                "Yuta might be pretending that he can't heal Inumaki's severed arm",
+            ),
+            mk(
+                "Yuta Okkotsu vs. Takako Uro - Jujutsu Kaisen Wiki",
+                "https://jujutsu-kaisen.fandom.com/wiki/Yuta_Okkotsu_vs._Takako_Uro",
+                "Three-way battle fought by Yuta Okkotsu",
+            ),
+        ];
+        assert!(!is_decoy_batch("did yuta heal uros arm jjk", &real));
+    }
+
+    #[test]
+    fn rejects_bing_three_word_first_word_truncation_decoys() {
+        let async_decoy = vec![
+            mk("Async | Make videos like you have a team", "https://async.com/", "Create videos with Async"),
+            mk("AI Video Editor | Async - Podcastle", "https://async.com/products/video-editor", "Edit videos"),
+            mk("Async Pricing", "https://async.com/pricing", "Async plans"),
+        ];
+        assert!(is_decoy_batch("\"async fn\" rust trait", &async_decoy));
+
+        let cafe_decoy = vec![
+            mk("Café - Wikipedia", "https://en.wikipedia.org/wiki/Caf%C3%A9", "A café is a coffeehouse"),
+            mk("Café Appliances", "https://www.cafeappliances.com/", "Kitchen appliances"),
+            mk("5 Best Cafés in Derry", "https://www.tripadvisor.com/cafes", "Top cafés"),
+        ];
+        assert!(is_decoy_batch("café espresso recipe", &cafe_decoy));
     }
 }

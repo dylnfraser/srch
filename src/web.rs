@@ -1296,6 +1296,7 @@ fn render_page(
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_page_form(
     out: &mut String,
     query: &str,
