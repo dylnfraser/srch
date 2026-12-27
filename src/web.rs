@@ -22,6 +22,18 @@ use crate::orchestrator::Metasearch;
 use crate::privacy::verify_public_url_dns;
 use crate::types::{Category, EngineRunStatus, SearchQuery, SearchResponse, TimeRange};
 
+const GEIST_WOFF2: &[u8] = include_bytes!("../assets/fonts/Geist-Variable.woff2");
+const GEIST_PIXEL_WOFF2: &[u8] = include_bytes!("../assets/fonts/GeistPixel-Square.woff2");
+
+const ALL_CATEGORIES: &[Category] = &[
+    Category::General,
+    Category::News,
+    Category::Images,
+    Category::Tech,
+    Category::Code,
+    Category::Reference,
+];
+
 struct TokenBucket {
     tokens: f64,
     last_refill: Instant,
@@ -120,6 +132,8 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/fetch", get(fetch_markdown_handler))
         .route("/img", get(image_proxy_handler))
+        .route("/fonts/geist.woff2", get(geist_font_handler))
+        .route("/fonts/geist-pixel.woff2", get(geist_pixel_font_handler))
         .route("/api/search", get(search_json_handler))
         .route("/health", get(health_handler))
         .route("/robots.txt", get(robots_handler))
@@ -132,12 +146,41 @@ pub fn build_router(state: AppState) -> Router {
         .with_state(state)
 }
 
+async fn geist_font_handler() -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        [
+            (CONTENT_TYPE, HeaderValue::from_static("font/woff2")),
+            (
+                CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=31536000, immutable"),
+            ),
+        ],
+        GEIST_WOFF2,
+    )
+}
+
+async fn geist_pixel_font_handler() -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        [
+            (CONTENT_TYPE, HeaderValue::from_static("font/woff2")),
+            (
+                CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=31536000, immutable"),
+            ),
+        ],
+        GEIST_PIXEL_WOFF2,
+    )
+}
+
 async fn rate_limit_middleware(
     State(state): State<AppState>,
     req: Request,
     next: Next,
 ) -> Response {
     if let Some(limiter) = &state.rate_limiter
+        && !req.uri().path().starts_with("/fonts/")
         && let Some(ConnectInfo(addr)) = req.extensions().get::<ConnectInfo<SocketAddr>>()
         && !limiter.allow(addr.ip())
     {
@@ -153,18 +196,21 @@ async fn rate_limit_middleware(
 
 /// Apply strict SearXNG-style privacy & security headers to every response.
 async fn privacy_headers(req: Request, next: Next) -> Response {
+    let is_font = req.uri().path().starts_with("/fonts/");
     let mut resp = next.run(req).await;
     let headers = resp.headers_mut();
 
     headers.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
-    headers.insert(
-        CACHE_CONTROL,
-        HeaderValue::from_static("no-store, private"),
-    );
+    if !is_font && !headers.contains_key(CACHE_CONTROL) {
+        headers.insert(
+            CACHE_CONTROL,
+            HeaderValue::from_static("no-store, private"),
+        );
+    }
     headers.insert(
         HeaderName::from_static("content-security-policy"),
         HeaderValue::from_static(
-            "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+            "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
         ),
     );
     headers.insert(
@@ -266,58 +312,70 @@ async fn fetch_markdown_handler(
     let Ok(url) = Url::parse(&params.url) else {
         return (
             StatusCode::BAD_REQUEST,
-            Html(
-                "<!doctype html><html><body><p>Invalid URL.</p><p><a href=\"/\">Back</a></p></body></html>"
-                    .to_string(),
-            ),
+            Html(render_simple_error("Invalid URL.")),
         );
     };
 
     if !verify_public_url_dns(&url).await {
         return (
             StatusCode::BAD_REQUEST,
-            Html(
-                "<!doctype html><html><body><p>Blocked: only public HTTP(S) URLs are allowed.</p><p><a href=\"/\">Back</a></p></body></html>"
-                    .to_string(),
-            ),
+            Html(render_simple_error(
+                "Blocked: only public HTTP(S) URLs are allowed.",
+            )),
         );
     }
 
     match fetch_single_markdown(state.metasearch.fetcher(), &url, state.enrich_timeout).await {
         Some(md) => {
             let rendered_html = render_markdown_to_safe_html(&md);
-            let mut body = String::with_capacity(rendered_html.len() + MINIMAL_CSS.len() + 512);
+            let mut body = String::with_capacity(rendered_html.len() + STYLE_SHEET.len() + 512);
             body.push_str(
-                "<!doctype html><html><head><meta charset=\"utf-8\">\
+                "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
                 <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
                 <meta name=\"referrer\" content=\"no-referrer\">\
                 <meta name=\"robots\" content=\"noindex, nofollow\"><title>",
             );
             write_escaped(&mut body, url.as_str());
-            body.push_str("</title>");
-            body.push_str(MINIMAL_CSS);
-            body.push_str("</head><body><nav><p><a href=\"/\">srch</a> | <a href=\"");
+            body.push_str(" — srch</title>");
+            body.push_str(STYLE_SHEET);
+            body.push_str(
+                "</head><body><div class=\"wrap reader\"><header class=\"rhead\">\
+                <a class=\"brand\" href=\"/\">srch</a>\
+                <a class=\"pill\" href=\"",
+            );
             write_escaped(&mut body, url.as_str());
             body.push_str(
-                "\" rel=\"noopener noreferrer nofollow\" referrerpolicy=\"no-referrer\">Original page</a></p></nav><hr><article>",
+                "\" rel=\"noopener noreferrer nofollow\" referrerpolicy=\"no-referrer\">original ↗</a>\
+                </header><p class=\"url\">",
             );
+            write_escaped(&mut body, url.as_str());
+            body.push_str("</p><article class=\"prose\">");
             body.push_str(&rendered_html);
-            body.push_str("</article></body></html>");
+            body.push_str("</article></div></body></html>");
             (StatusCode::OK, Html(body))
         }
         None => {
-            let mut body = String::with_capacity(256);
-            body.push_str(
-                "<!doctype html><html><head><meta charset=\"utf-8\"><title>Fetch failed</title></head><body>\
-                <p><a href=\"/\">srch</a></p><p>Could not extract Markdown from <a href=\"",
-            );
-            write_escaped(&mut body, url.as_str());
-            body.push_str("\" rel=\"noopener noreferrer nofollow\" referrerpolicy=\"no-referrer\">");
-            write_escaped(&mut body, url.as_str());
-            body.push_str("</a>.</p></body></html>");
-            (StatusCode::BAD_GATEWAY, Html(body))
+            let mut msg = String::from("Could not extract readable content from ");
+            msg.push_str(url.as_str());
+            (StatusCode::BAD_GATEWAY, Html(render_simple_error(&msg)))
         }
     }
+}
+
+fn render_simple_error(msg: &str) -> String {
+    let mut out = String::with_capacity(STYLE_SHEET.len() + msg.len() + 256);
+    out.push_str(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+        <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>srch</title>",
+    );
+    out.push_str(STYLE_SHEET);
+    out.push_str(
+        "</head><body><div class=\"wrap reader\"><header class=\"rhead\">\
+        <a class=\"brand\" href=\"/\">srch</a></header><p>",
+    );
+    write_escaped(&mut out, msg);
+    out.push_str("</p></div></body></html>");
+    out
 }
 
 /// SSRF-safe image proxy so browsers never leak IP/referrer to external image hosts.
@@ -342,7 +400,10 @@ async fn image_proxy_handler(
             reqwest::header::USER_AGENT,
             crate::privacy::next_user_agent(),
         )
-        .header(reqwest::header::ACCEPT, "image/avif,image/webp,image/*,*/*;q=0.5");
+        .header(
+            reqwest::header::ACCEPT,
+            "image/avif,image/webp,image/*,*/*;q=0.5",
+        );
 
     let Ok(Ok(mut resp)) = tokio::time::timeout(Duration::from_secs(4), req.send()).await else {
         return (StatusCode::BAD_GATEWAY, "Upstream image failed").into_response();
@@ -360,7 +421,11 @@ async fn image_proxy_handler(
 
     // Allow raster images only (block SVG to prevent embedded script XSS).
     if !content_type.starts_with("image/") || content_type == "image/svg+xml" {
-        return (StatusCode::UNSUPPORTED_MEDIA_TYPE, "Not a supported raster image").into_response();
+        return (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Not a supported raster image",
+        )
+            .into_response();
     }
 
     if let Some(len) = resp.content_length()
@@ -387,7 +452,10 @@ async fn image_proxy_handler(
         StatusCode::OK,
         [
             (CONTENT_TYPE, ct_header),
-            (CACHE_CONTROL, HeaderValue::from_static("private, max-age=300")),
+            (
+                CACHE_CONTROL,
+                HeaderValue::from_static("private, max-age=300"),
+            ),
         ],
         buf,
     )
@@ -420,31 +488,73 @@ fn build_query(params: &SearchParams) -> SearchQuery {
     }
 }
 
-const MINIMAL_CSS: &str = "<style>\
-:root{color-scheme:light dark;--bg:#fff;--fg:#111;--mut:#555;--brd:#ddd;--card:#f6f6f7;--lnk:#0969da}\
-@media(prefers-color-scheme:dark){:root{--bg:#0f1115;--fg:#e6e8ec;--mut:#9aa1ad;--brd:#262b36;--card:#171a21;--lnk:#6cb6ff}}\
-*{box-sizing:border-box}body{margin:0 auto;max-width:52rem;padding:1rem 1.25rem;font:15px/1.55 system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg)}\
-a{color:var(--lnk);text-decoration:none}a:hover{text-decoration:underline}\
-h1{margin:0 0 .75rem;font-size:1.35rem}h1 a{color:var(--fg)}\
-form.search{display:flex;flex-wrap:wrap;gap:.45rem;align-items:center;margin-bottom:1rem}\
-input,select,button{font:inherit;padding:.4rem .55rem;border:1px solid var(--brd);border-radius:4px;background:var(--card);color:var(--fg)}\
-input[type=search]{flex:1 1 18rem;min-width:12rem}button{cursor:pointer}\
-.meta{color:var(--mut);font-size:.85rem;margin:.25rem 0 .75rem}\
-.instant{background:var(--card);border:1px solid var(--brd);border-radius:6px;padding:.75rem 1rem;margin:0 0 1rem}\
-.instant strong{font-size:1.15rem;display:block;margin-top:.2rem}\
-ol.results{padding-left:1.35rem;margin:0}ol.results li{margin-bottom:1rem}\
-ol.results h3{margin:0 0 .15rem;font-size:1.05rem;font-weight:600}\
-ol.results p{margin:.3rem 0 0;color:var(--fg)}\
-.url{color:var(--mut);font-size:.82rem;word-break:break-all}\
-.images{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:.75rem;margin:1rem 0}\
-.img-card{border:1px solid var(--brd);border-radius:6px;padding:.45rem;background:var(--card);display:flex;flex-direction:column;gap:.35rem}\
+/// Lightweight inline stylesheet inspired by Kagi, semicentric.co, and dyln.fr,
+/// using self-hosted Geist + Geist Pixel WOFF2 fonts (zero JS, zero external requests).
+const STYLE_SHEET: &str = "<style>\
+@font-face{font-family:'Geist';src:url('/fonts/geist.woff2') format('woff2');font-weight:100 900;font-display:swap}\
+@font-face{font-family:'Geist Pixel';src:url('/fonts/geist-pixel.woff2') format('woff2');font-weight:400;font-display:swap}\
+:root{color-scheme:light dark;--bg:#fffdfc;--surf:#f6f4f2;--fg:#0c0d10;--mut:#5c5957;--rule:rgba(29,43,74,.14);--acc:#35619f;--acc-bg:rgba(53,97,159,.08)}\
+@media(prefers-color-scheme:dark){:root{--bg:#0b0d12;--surf:#12151d;--fg:#f2f4f8;--mut:#8e97a8;--rule:rgba(207,218,240,.15);--acc:#9cc4f7;--acc-bg:rgba(156,196,247,.1)}}\
+*{box-sizing:border-box}\
+body{margin:0;background:var(--bg);color:var(--fg);font:14.5px/1.6 'Geist',system-ui,-apple-system,sans-serif;letter-spacing:-.011em;-webkit-font-smoothing:antialiased}\
+a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}\
+.px{font-family:'Geist Pixel',ui-monospace,monospace;letter-spacing:.02em}\
+.brand{font-family:'Geist Pixel',ui-monospace,monospace;font-size:1.3rem;color:var(--fg);letter-spacing:.04em}\
+.brand:hover{text-decoration:none;color:var(--acc)}\
+.wrap{max-width:48rem;margin:0 auto;padding:0 1.25rem}\
+.home{min-height:82vh;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;gap:1.1rem;padding:2rem 1.25rem}\
+.home .brand{font-size:2.35rem}\
+.home .sub{color:var(--mut);font-size:.82rem;margin:-.5rem 0 .25rem}\
+.home form.search{width:100%;max-width:36rem}\
+.top{border-bottom:1px solid var(--rule);padding:.85rem 0 0;background:var(--bg)}\
+.top-row{display:flex;align-items:center;gap:.85rem;flex-wrap:wrap}\
+form.search{display:flex;flex:1;gap:.4rem;align-items:center;flex-wrap:wrap}\
+.qbox{display:flex;flex:1 1 18rem;border:1px solid var(--rule);border-radius:6px;background:var(--surf);overflow:hidden}\
+.qbox:focus-within{border-color:var(--acc);box-shadow:0 0 0 2px var(--acc-bg)}\
+input[type=search]{flex:1;border:0;background:transparent;color:var(--fg);font:inherit;padding:.5rem .75rem;outline:none;min-width:10rem}\
+.qbox button{border:0;border-left:1px solid var(--rule);background:transparent;color:var(--fg);padding:.5rem .85rem;cursor:pointer;font-size:.82rem}\
+.qbox button:hover{background:var(--acc-bg);color:var(--acc)}\
+select,input[type=number]{font:inherit;font-size:.82rem;padding:.42rem .5rem;border:1px solid var(--rule);border-radius:5px;background:var(--surf);color:var(--fg)}\
+input[type=number]{width:3.2rem}\
+.tabs{display:flex;gap:.2rem;margin-top:.7rem;overflow-x:auto}\
+.tabs form{margin:0}\
+.tabs button{border:0;border-bottom:2px solid transparent;background:transparent;color:var(--mut);padding:.45rem .65rem;cursor:pointer;font-size:.78rem}\
+.tabs button:hover{color:var(--fg)}\
+.tabs button.active{color:var(--fg);border-bottom-color:var(--acc)}\
+main{padding:1.1rem 0 2rem}\
+.meta{color:var(--mut);font-size:.78rem;margin:0 0 .85rem;line-height:1.5}\
+.instant{background:var(--surf);border:1px solid var(--rule);border-left:2px solid var(--acc);border-radius:6px;padding:.75rem 1rem;margin:0 0 1.15rem}\
+.instant .px{font-size:.72rem;color:var(--mut);text-transform:uppercase}\
+.instant strong{display:block;font-size:1.18rem;font-weight:600;margin-top:.2rem}\
+ul.results{list-style:none;padding:0;margin:0;display:flex;flex-direction:column;gap:1.2rem}\
+.hit-host{font-size:.78rem;color:var(--mut);display:flex;flex-wrap:wrap;gap:.4rem;align-items:center;margin-bottom:.12rem;word-break:break-all}\
+.hit h3{margin:0 0 .2rem;font-size:1.04rem;font-weight:550;line-height:1.35}\
+.hit p{margin:0;color:var(--mut);font-size:.9rem;line-height:1.55}\
+.tag{font-size:.7rem;padding:.05rem .35rem;border:1px solid var(--rule);border-radius:3px;color:var(--mut)}\
+.pill{font-size:.74rem;padding:.15rem .45rem;border:1px solid var(--rule);border-radius:4px;color:var(--mut)}\
+.pill:hover{border-color:var(--acc);color:var(--acc);text-decoration:none}\
+.images{display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:.8rem;margin:.5rem 0 1rem}\
+.img-card{border:1px solid var(--rule);border-radius:6px;padding:.4rem;background:var(--surf);display:flex;flex-direction:column;gap:.35rem;color:var(--fg)}\
+.img-card:hover{border-color:var(--acc);text-decoration:none}\
 .img-card img{width:100%;height:140px;object-fit:cover;border-radius:4px;background:var(--bg)}\
-.img-card span{font-size:.8rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\
-pre{overflow-x:auto;padding:.75rem;background:var(--card);border:1px solid var(--brd);border-radius:4px}\
-code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.9em}\
-table{border-collapse:collapse;width:100%;margin:.75rem 0}th,td{border:1px solid var(--brd);padding:.35rem .5rem;text-align:left}\
-nav.pager{display:flex;gap:.5rem;align-items:center;margin:1.25rem 0}nav.pager form{display:inline}\
-hr{border:0;border-top:1px solid var(--brd);margin:1.25rem 0}\
+.img-card span{font-size:.78rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\
+details{margin-top:.55rem;border:1px solid var(--rule);border-radius:5px;padding:.45rem .7rem;background:var(--surf)}\
+summary{cursor:pointer;font-size:.8rem;color:var(--mut)}\
+.pager{display:flex;gap:.5rem;align-items:center;margin:1.75rem 0 0;padding-top:1rem;border-top:1px solid var(--rule)}\
+.pager form{margin:0}.pager button{border:1px solid var(--rule);border-radius:5px;background:var(--surf);color:var(--fg);padding:.35rem .7rem;cursor:pointer;font-size:.8rem}\
+.pager button:hover{border-color:var(--acc);color:var(--acc)}\
+.foot{border-top:1px solid var(--rule);padding:1rem 0 1.5rem;margin-top:1.5rem;color:var(--mut);font-size:.76rem;display:flex;justify-content:space-between;flex-wrap:wrap;gap:.5rem}\
+.reader{max-width:44rem;padding-top:1.25rem;padding-bottom:3rem}\
+.rhead{display:flex;justify-content:space-between;align-items:center;padding-bottom:.75rem;border-bottom:1px solid var(--rule);margin-bottom:.75rem}\
+.url{font-size:.78rem;color:var(--mut);word-break:break-all;margin:0 0 1rem}\
+.prose h1,.prose h2,.prose h3{margin:1.35rem 0 .45rem;font-weight:600;line-height:1.3}\
+.prose h1{font-size:1.45rem}.prose h2{font-size:1.18rem}.prose h3{font-size:1.02rem}\
+.prose p,.prose ul,.prose ol,.prose blockquote{margin:.65rem 0}\
+.prose blockquote{border-left:2px solid var(--rule);padding-left:.85rem;color:var(--mut)}\
+.prose pre{overflow-x:auto;padding:.75rem .9rem;background:var(--surf);border:1px solid var(--rule);border-radius:6px}\
+.prose code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.88em}\
+.prose table{border-collapse:collapse;width:100%;margin:.85rem 0;font-size:.88rem}\
+.prose th,.prose td{border:1px solid var(--rule);padding:.4rem .55rem;text-align:left}\
 </style>";
 
 fn render_page(
@@ -455,10 +565,10 @@ fn render_page(
     response: Option<&SearchResponse>,
     page: usize,
 ) -> String {
-    let mut out = String::with_capacity(8192);
+    let mut out = String::with_capacity(10240);
 
     out.push_str(
-        "<!doctype html><html><head><meta charset=\"utf-8\">\
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
         <meta name=\"referrer\" content=\"no-referrer\">\
         <meta name=\"robots\" content=\"noindex, nofollow\"><title>",
@@ -467,186 +577,203 @@ fn render_page(
         out.push_str("srch");
     } else {
         write_escaped(&mut out, query);
-        out.push_str(" - srch");
+        out.push_str(" — srch");
     }
     out.push_str("</title>");
-    out.push_str(MINIMAL_CSS);
+    out.push_str(STYLE_SHEET);
+    out.push_str("</head><body>");
+
+    // Centered Kagi/semicentric-style home view when no query has been submitted.
+    let Some(resp) = response else {
+        out.push_str(
+            "<div class=\"home\">\
+            <a class=\"brand\" href=\"/\">srch</a>\
+            <p class=\"sub px\">fast · private · keyless</p>\
+            <form class=\"search\" action=\"/search\" method=\"post\" autocomplete=\"off\">\
+            <div class=\"qbox\">\
+            <input type=\"search\" name=\"q\" placeholder=\"Search the web...\" autofocus>\
+            <button class=\"px\" type=\"submit\">search</button>\
+            </div>\
+            <select name=\"category\" aria-label=\"Category\">",
+        );
+        for &cat in ALL_CATEGORIES {
+            let sel = if cat == category { " selected" } else { "" };
+            let _ = write!(out, "<option value=\"{cat}\"{sel}>{cat}</option>");
+        }
+        out.push_str(
+            "</select></form>\
+            <p class=\"meta px\">post search · proxied images · zero tracking · <a href=\"/health\">health</a></p>\
+            </div></body></html>",
+        );
+        return out;
+    };
+
+    // Compact results header + Kagi-style POST category tabs.
     out.push_str(
-        "</head><body>\
-        <h1><a href=\"/\">srch</a></h1>\
+        "<header class=\"top\"><div class=\"wrap\">\
+        <div class=\"top-row\">\
+        <a class=\"brand\" href=\"/\">srch</a>\
         <form class=\"search\" action=\"/search\" method=\"post\" autocomplete=\"off\">\
-        <input type=\"search\" name=\"q\" value=\"",
+        <input type=\"hidden\" name=\"category\" value=\"",
     );
+    let _ = write!(out, "{category}\">");
+    out.push_str("<div class=\"qbox\"><input type=\"search\" name=\"q\" value=\"");
     write_escaped(&mut out, query);
+    out.push_str(
+        "\" placeholder=\"Search...\" autofocus>\
+        <button class=\"px\" type=\"submit\">go</button></div>\
+        <select name=\"time\" aria-label=\"Time range\">",
+    );
+    for (t, label) in [
+        (TimeRange::Any, "any time"),
+        (TimeRange::Day, "past 24h"),
+        (TimeRange::Week, "past week"),
+        (TimeRange::Month, "past month"),
+        (TimeRange::Year, "past year"),
+    ] {
+        let sel = if t == time_range { " selected" } else { "" };
+        let _ = write!(out, "<option value=\"{t}\"{sel}>{label}</option>");
+    }
     let _ = write!(
         out,
-        "\" placeholder=\"Search...\" autofocus>\
-        <select name=\"category\">\
-        <option value=\"general\"{sel_gen}>general</option>\
-        <option value=\"news\"{sel_news}>news</option>\
-        <option value=\"images\"{sel_img}>images</option>\
-        <option value=\"tech\"{sel_tech}>tech</option>\
-        <option value=\"reference\"{sel_ref}>reference</option>\
-        </select>\
-        <select name=\"time\">\
-        <option value=\"any\"{t_any}>any time</option>\
-        <option value=\"day\"{t_day}>past 24h</option>\
-        <option value=\"week\"{t_week}>past week</option>\
-        <option value=\"month\"{t_month}>past month</option>\
-        <option value=\"year\"{t_year}>past year</option>\
-        </select>\
-        <label class=\"meta\">Fetch <input type=\"number\" name=\"fetch\" min=\"0\" max=\"5\" value=\"{fetch_top}\" size=\"2\"> md</label>\
-        <button type=\"submit\">Search</button>\
-        </form>",
-        sel_gen = if category == Category::General { " selected" } else { "" },
-        sel_news = if category == Category::News { " selected" } else { "" },
-        sel_img = if category == Category::Images { " selected" } else { "" },
-        sel_tech = if category == Category::Tech { " selected" } else { "" },
-        sel_ref = if category == Category::Reference { " selected" } else { "" },
-        t_any = if time_range == TimeRange::Any { " selected" } else { "" },
-        t_day = if time_range == TimeRange::Day { " selected" } else { "" },
-        t_week = if time_range == TimeRange::Week { " selected" } else { "" },
-        t_month = if time_range == TimeRange::Month { " selected" } else { "" },
-        t_year = if time_range == TimeRange::Year { " selected" } else { "" },
+        "</select>\
+        <input type=\"number\" name=\"fetch\" min=\"0\" max=\"5\" value=\"{fetch_top}\" title=\"Extract Markdown for top N results\">\
+        </form></div><nav class=\"tabs\">"
     );
 
-    if let Some(resp) = response {
-        if let Some(ans) = &resp.instant_answer {
-            out.push_str("<aside class=\"instant\"><small>");
-            write_escaped(&mut out, &ans.kind);
-            out.push_str(" — ");
-            write_escaped(&mut out, &ans.title);
-            out.push_str("</small><strong>");
-            write_escaped(&mut out, &ans.value);
-            out.push_str("</strong></aside>");
-        }
-
-        let cutoff_note = if resp.early_cutoff {
-            " (early cutoff)"
-        } else {
-            ""
-        };
+    for &cat in ALL_CATEGORIES {
+        let active = if cat == category { " class=\"px active\"" } else { " class=\"px\"" };
+        out.push_str("<form action=\"/search\" method=\"post\"><input type=\"hidden\" name=\"q\" value=\"");
+        write_escaped(&mut out, query);
         let _ = write!(
             out,
-            "<p class=\"meta\"><strong>{}</strong> results in <strong>{} ms</strong>{cutoff_note}</p>",
-            resp.hits.len(),
-            resp.elapsed_ms
+            "\"><input type=\"hidden\" name=\"category\" value=\"{cat}\">\
+            <input type=\"hidden\" name=\"time\" value=\"{time_range}\">\
+            <input type=\"hidden\" name=\"fetch\" value=\"{fetch_top}\">\
+            <button type=\"submit\"{active}>{cat}</button></form>"
         );
+    }
+    out.push_str("</nav></div></header><main class=\"wrap\">");
 
-        if !resp.engines.is_empty() {
-            out.push_str("<p class=\"meta\">Engines: ");
-            for (i, eng) in resp.engines.iter().enumerate() {
-                if i > 0 {
-                    out.push_str(" | ");
-                }
-                write_escaped(&mut out, &eng.engine);
-                out.push_str(" (");
-                match &eng.status {
-                    EngineRunStatus::Ok => {
-                        if eng.cached {
-                            let _ = write!(out, "{} hits, {}ms, cached", eng.hit_count, eng.elapsed_ms);
-                        } else {
-                            let _ = write!(out, "{} hits, {}ms", eng.hit_count, eng.elapsed_ms);
-                        }
-                    }
-                    EngineRunStatus::Timeout => {
-                        let _ = write!(out, "timeout, {}ms", eng.elapsed_ms);
-                    }
-                    EngineRunStatus::CircuitOpen => out.push_str("circuit open"),
-                    EngineRunStatus::RateLimited => {
-                        let _ = write!(out, "rate limited, {}ms", eng.elapsed_ms);
-                    }
-                    EngineRunStatus::Error { .. } => {
-                        let _ = write!(out, "error, {}ms", eng.elapsed_ms);
-                    }
-                }
-                out.push(')');
-            }
-            out.push_str("</p>");
-        }
-
-        if resp.hits.is_empty() {
-            out.push_str("<p>No results found.</p>");
-        } else if category == Category::Images {
-            out.push_str("<div class=\"images\">");
-            for hit in &resp.hits {
-                let thumb = hit.thumbnail_url.as_deref().unwrap_or(&hit.url);
-                let encoded_thumb: String =
-                    url::form_urlencoded::byte_serialize(thumb.as_bytes()).collect();
-                out.push_str("<a class=\"img-card\" href=\"");
-                write_escaped(&mut out, &hit.url);
-                out.push_str(
-                    "\" rel=\"noopener noreferrer nofollow\" referrerpolicy=\"no-referrer\">\
-                    <img src=\"/img?url=",
-                );
-                out.push_str(&encoded_thumb);
-                out.push_str("\" alt=\"");
-                write_escaped(&mut out, &hit.title);
-                out.push_str("\" loading=\"lazy\"><span>");
-                write_escaped(&mut out, &hit.title);
-                out.push_str("</span></a>");
-            }
-            out.push_str("</div>");
-        } else {
-            out.push_str("<ol class=\"results\">");
-            for hit in &resp.hits {
-                out.push_str("<li><h3><a href=\"");
-                write_escaped(&mut out, &hit.url);
-                out.push_str("\" rel=\"noopener noreferrer nofollow\" referrerpolicy=\"no-referrer\">");
-                write_escaped(&mut out, &hit.title);
-                out.push_str("</a></h3><div class=\"url\">");
-                write_escaped(&mut out, &hit.url);
-                out.push_str(" — [");
-                for (i, eng) in hit.engines.iter().enumerate() {
-                    if i > 0 {
-                        out.push_str(", ");
-                    }
-                    write_escaped(&mut out, eng);
-                }
-                let encoded_url: String =
-                    url::form_urlencoded::byte_serialize(hit.url.as_bytes()).collect();
-                let _ = write!(
-                    out,
-                    "] (score {:.4}) | <a href=\"/fetch?url={encoded_url}\">reader</a></div>",
-                    hit.score
-                );
-
-                if !hit.snippet.is_empty() {
-                    out.push_str("<p>");
-                    write_escaped(&mut out, &hit.snippet);
-                    out.push_str("</p>");
-                }
-
-                if let Some(md) = &hit.markdown {
-                    let rendered = render_markdown_to_safe_html(md);
-                    let _ = write!(
-                        out,
-                        "<details><summary>Extracted Page ({} chars)</summary><article>",
-                        md.len()
-                    );
-                    out.push_str(&rendered);
-                    out.push_str("</article></details>");
-                }
-
-                out.push_str("</li>");
-            }
-            out.push_str("</ol>");
-        }
-
-        // POST-based pagination keeps queries out of URLs and browser history.
-        out.push_str("<nav class=\"pager\">");
-        if page > 1 {
-            write_page_form(&mut out, query, category, time_range, page - 1, fetch_top, "Previous");
-        }
-        let _ = write!(out, "<span>Page {page}</span>");
-        write_page_form(&mut out, query, category, time_range, page + 1, fetch_top, "Next");
-        out.push_str("</nav>");
+    if let Some(ans) = &resp.instant_answer {
+        out.push_str("<aside class=\"instant\"><span class=\"px\">");
+        write_escaped(&mut out, &ans.kind);
+        out.push_str(" · ");
+        write_escaped(&mut out, &ans.title);
+        out.push_str("</span><strong>");
+        write_escaped(&mut out, &ans.value);
+        out.push_str("</strong></aside>");
     }
 
-    out.push_str(
-        "<hr><p class=\"meta\">Privacy: POST search, proxied images, no cookies, no referrers, tracking params stripped | \
-        <a href=\"/health\">Engine Health (JSON)</a></p></body></html>",
+    let cutoff_note = if resp.early_cutoff { " · cutoff" } else { "" };
+    let _ = write!(
+        out,
+        "<p class=\"meta px\">{} results · {}ms{cutoff_note}",
+        resp.hits.len(),
+        resp.elapsed_ms
     );
+    if !resp.engines.is_empty() {
+        out.push_str(" — ");
+        for (i, eng) in resp.engines.iter().enumerate() {
+            if i > 0 {
+                out.push_str(" · ");
+            }
+            write_escaped(&mut out, &eng.engine);
+            match &eng.status {
+                EngineRunStatus::Ok => {
+                    if eng.cached {
+                        let _ = write!(out, " {} (cached)", eng.hit_count);
+                    } else {
+                        let _ = write!(out, " {} ({}ms)", eng.hit_count, eng.elapsed_ms);
+                    }
+                }
+                EngineRunStatus::Timeout => out.push_str(" timeout"),
+                EngineRunStatus::CircuitOpen => out.push_str(" open"),
+                EngineRunStatus::RateLimited => out.push_str(" 429"),
+                EngineRunStatus::Error { .. } => out.push_str(" err"),
+            }
+        }
+    }
+    out.push_str("</p>");
+
+    if resp.hits.is_empty() {
+        out.push_str("<p class=\"meta\">No results found.</p>");
+    } else if category == Category::Images {
+        out.push_str("<div class=\"images\">");
+        for hit in &resp.hits {
+            let thumb = hit.thumbnail_url.as_deref().unwrap_or(&hit.url);
+            let encoded_thumb: String =
+                url::form_urlencoded::byte_serialize(thumb.as_bytes()).collect();
+            out.push_str("<a class=\"img-card\" href=\"");
+            write_escaped(&mut out, &hit.url);
+            out.push_str(
+                "\" rel=\"noopener noreferrer nofollow\" referrerpolicy=\"no-referrer\">\
+                <img src=\"/img?url=",
+            );
+            out.push_str(&encoded_thumb);
+            out.push_str("\" alt=\"");
+            write_escaped(&mut out, &hit.title);
+            out.push_str("\" loading=\"lazy\"><span>");
+            write_escaped(&mut out, &hit.title);
+            out.push_str("</span></a>");
+        }
+        out.push_str("</div>");
+    } else {
+        out.push_str("<ul class=\"results\">");
+        for hit in &resp.hits {
+            let encoded_url: String =
+                url::form_urlencoded::byte_serialize(hit.url.as_bytes()).collect();
+            out.push_str("<li class=\"hit\"><div class=\"hit-host\"><span>");
+            write_escaped(&mut out, &hit.url);
+            out.push_str("</span>");
+            for eng in &hit.engines {
+                out.push_str("<span class=\"tag px\">");
+                write_escaped(&mut out, eng);
+                out.push_str("</span>");
+            }
+            let _ = write!(
+                out,
+                "<a class=\"pill px\" href=\"/fetch?url={encoded_url}\">reader</a></div>\
+                <h3><a href=\""
+            );
+            write_escaped(&mut out, &hit.url);
+            out.push_str("\" rel=\"noopener noreferrer nofollow\" referrerpolicy=\"no-referrer\">");
+            write_escaped(&mut out, &hit.title);
+            out.push_str("</a></h3>");
+
+            if !hit.snippet.is_empty() {
+                out.push_str("<p>");
+                write_escaped(&mut out, &hit.snippet);
+                out.push_str("</p>");
+            }
+
+            if let Some(md) = &hit.markdown {
+                let rendered = render_markdown_to_safe_html(md);
+                let _ = write!(
+                    out,
+                    "<details><summary class=\"px\">extracted page ({} chars)</summary><article class=\"prose\">",
+                    md.len()
+                );
+                out.push_str(&rendered);
+                out.push_str("</article></details>");
+            }
+
+            out.push_str("</li>");
+        }
+        out.push_str("</ul>");
+    }
+
+    // POST-based pagination keeps queries out of URLs and browser history.
+    out.push_str("<nav class=\"pager\">");
+    if page > 1 {
+        write_page_form(&mut out, query, category, time_range, page - 1, fetch_top, "← prev");
+    }
+    let _ = write!(out, "<span class=\"meta px\" style=\"margin:0\">page {page}</span>");
+    write_page_form(&mut out, query, category, time_range, page + 1, fetch_top, "next →");
+    out.push_str("</nav></main><footer class=\"wrap\"><div class=\"foot px\">\
+        <span>post search · proxied images · zero tracking</span>\
+        <a href=\"/health\">engine health</a>\
+        </div></footer></body></html>");
     out
 }
 
@@ -667,7 +794,7 @@ fn write_page_form(
         <input type=\"hidden\" name=\"time\" value=\"{time_range}\">\
         <input type=\"hidden\" name=\"page\" value=\"{target_page}\">\
         <input type=\"hidden\" name=\"fetch\" value=\"{fetch_top}\">\
-        <button type=\"submit\">{label}</button></form>"
+        <button class=\"px\" type=\"submit\">{label}</button></form>"
     );
 }
 

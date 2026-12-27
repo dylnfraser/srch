@@ -6,6 +6,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends git ca-certific
 
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
+COPY assets ./assets
 COPY src ./src
 COPY tests ./tests
 
